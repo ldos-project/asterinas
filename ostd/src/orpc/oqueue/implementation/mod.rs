@@ -140,8 +140,6 @@ pub(crate) struct OQueueImplementation<D: ElementDescriptor> {
     // TODO(arthurp): A number of methods perform allocation while this lock is held. Do we actually
     // want to disable IRQs?
     inner: SpinLock<OQueueInner<D>, LocalIrqDisabled>,
-    /// Advisory count of attached observers and consumers; producing accepts stale reads.
-    n_attached: AtomicUsize,
     /// The size to use for the consumer and strong-observer ring-buffers.
     len: usize,
     supports_consume: bool,
@@ -185,7 +183,6 @@ impl<D: ElementDescriptor + 'static> OQueueImplementation<D> {
                 inline_strong_observers: Default::default(),
                 inline_consumer: None,
             }),
-            n_attached: AtomicUsize::new(0),
             len,
             supports_consume,
             path,
@@ -216,13 +213,11 @@ impl<D: ElementDescriptor + 'static> OQueueImplementation<D> {
         if freed {
             self.wake_space_freed();
         }
-        self.n_attached.fetch_sub(1, Ordering::Relaxed);
     }
 
     pub(super) fn detach_inline_consumer(&self) {
         let mut inner = self.inner.lock();
         inner.inline_consumer = None;
-        self.n_attached.fetch_sub(1, Ordering::Relaxed);
     }
 
     /// Attaches a reader to a new query-backed stream. Query sharing can later reuse a stream.
@@ -238,9 +233,7 @@ impl<D: ElementDescriptor + 'static> OQueueImplementation<D> {
             .map_err(|_| ResourceUnavailableSnafu.build())?;
         let mut inner = self.inner.lock();
         let key = inner.streams.insert(Box::new(stream));
-        let observer = inner.observers.insert((key, reader));
-        self.n_attached.fetch_add(1, Ordering::Relaxed);
-        Ok(observer)
+        Ok(inner.observers.insert((key, reader)))
     }
 
     /// Attach a strong observer.
@@ -297,7 +290,6 @@ impl<D: ElementDescriptor + 'static> OQueueImplementation<D> {
         let key = inner
             .inline_strong_observers
             .insert(InlineObserver::Direct(Box::new(f)));
-        self.n_attached.fetch_add(1, Ordering::Relaxed);
         Ok(InlineStrongObserver {
             oqueue: self.clone(),
             inline_observer_id: key,
@@ -305,8 +297,12 @@ impl<D: ElementDescriptor + 'static> OQueueImplementation<D> {
         })
     }
 
-    /// Converts a strong observer to inline delivery through the stream's erased interface.
-    /// Buffered values are drained for this reader; other readers retain their positions.
+    /// Attach a strong observer to the OQueue by calling a strong observer function with each
+    /// value. The value is passed through a query. This is used for converting a strong-observer
+    /// attachment into an inline.
+    ///
+    /// This returns a new ID associated with the registered inline attachment. This will not be the
+    /// same as the argument.
     pub(super) fn convert_strong_observer_to_inline<U: Send + Copy + 'static>(
         this: &dyn UntypedOQueueImplementation,
         observer_id: ObserverKey,
@@ -373,9 +369,6 @@ impl<D: ElementDescriptor + 'static> OQueueImplementation<D> {
     /// Attempt to produce a value by reference. This executes all the queries on `v` and places the
     /// query results into the appropriate observation ring buffers.
     pub(super) fn try_produce_ref<'a>(&self, v: &'a D::Element<'a>) -> bool {
-        if self.n_attached.load(Ordering::Relaxed) == 0 {
-            return true;
-        }
         let mut inner = self.inner.lock();
         assert!(inner.consumer_ring_buffer.is_none());
         if self.prepare_produce(&mut inner) {
@@ -449,9 +442,9 @@ impl<D: ElementDescriptor + 'static> OQueueImplementation<D> {
         })
     }
 
-    /// True if at least one observer or consumer is currently attached.
+    /// True if at least one strong or weak observer is currently attached.
     pub(super) fn has_observers(&self) -> bool {
-        self.n_attached.load(Ordering::Relaxed) > 0
+        !self.inner.lock().observers.is_empty()
     }
 }
 
@@ -478,9 +471,6 @@ impl<T: Send + 'static> OQueueImplementation<LifetimelessElementDescriptor<T>> {
     /// Attempt to produce into the OQueue. This either succeeds or returns the value that would
     /// have been produced.
     pub(super) fn try_produce(&self, v: T) -> Result<(), T> {
-        if self.n_attached.load(Ordering::Relaxed) == 0 {
-            return Ok(());
-        }
         let mut inner = self.inner.lock();
         if self.prepare_produce(&mut inner) {
             let mut newly_full = inner.produce_observations(&v);
@@ -571,7 +561,6 @@ impl<T: Send + 'static> OQueueImplementation<LifetimelessElementDescriptor<T>> {
             inner.consumer_ring_buffer = Some(ring_buffer);
         }
         inner.n_consumers += 1;
-        self.n_attached.fetch_add(1, Ordering::Relaxed);
         drop(inner);
         Ok(super::Consumer {
             oqueue: self.clone(),
@@ -587,7 +576,6 @@ impl<T: Send + 'static> OQueueImplementation<LifetimelessElementDescriptor<T>> {
         let mut inner = self.inner.lock();
         ensure!(inner.inline_consumer.is_none(), ResourceUnavailableSnafu);
         inner.inline_consumer = Some(inline_consumer);
-        self.n_attached.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }
 
@@ -780,11 +768,10 @@ pub(super) trait UntypedOQueueImplementation: Sync + Send {
 impl<D: ElementDescriptor + 'static> UntypedOQueueImplementation for OQueueImplementation<D> {
     fn detach_observer(&self, observer_id: ObserverKey) {
         let mut inner = self.inner.lock();
-        let detached = inner.observers.remove(observer_id);
-        let freed = detached.is_some_and(|(stream, reader)| inner.detach_reader(stream, reader));
-        if detached.is_some() {
-            self.n_attached.fetch_sub(1, Ordering::Relaxed);
-        }
+        let freed = inner
+            .observers
+            .remove(observer_id)
+            .is_some_and(|(stream, reader)| inner.detach_reader(stream, reader));
         let freed = self.unfull(freed);
         drop(inner);
         if freed {
@@ -798,7 +785,6 @@ impl<D: ElementDescriptor + 'static> UntypedOQueueImplementation for OQueueImple
             inner.inline_strong_observers.remove(inline_observer_id)
         {
             inner.detach_reader(stream, reader);
-            self.n_attached.fetch_sub(1, Ordering::Relaxed);
         }
     }
 
