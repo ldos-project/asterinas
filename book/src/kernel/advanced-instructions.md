@@ -23,17 +23,21 @@ The unit tests for these crates are empowered by OSDK.
 make ktest
 ```
 
-To test an individual crate in kernel mode, enter the directory of the crate and invoke `cargo osdk test`.
+When running `cargo osdk build`, `run`, or `test` directly against Asterinas or Mariposa,
+set the repository's Rust compiler wrapper first.
+It enables the x86 FPU features needed to compile `mariposa-fpu` when a crate depends on it.
 
 ```bash
-cd asterinas/ostd
+cd asterinas
+export RUSTC_WRAPPER="$PWD/tools/rustc-wrapper.sh"
 cargo osdk test
 ```
 
-To match `make ktest` more closely and get better performance use:
+To test an individual crate, enter its directory after setting `RUSTC_WRAPPER`.
+For example, to test OSTD with KVM acceleration:
 
 ```bash
-cd asterinas/ostd
+cd ostd
 cargo osdk test --qemu-args="-accel kvm"
 ```
 
