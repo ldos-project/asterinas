@@ -25,7 +25,8 @@ use aster_block::{BLOCK_SIZE, BlockDevice, id::Bid};
 use ostd::{
     orpc::{
         oqueue::{
-            ConsumableOQueue as _, ConsumableOQueueRef, Consumer, StrongObserver, ValueProducer,
+            ConsumableOQueue as _, ConsumableOQueueRef, Consumer, DefaultProjection,
+            StrongObserver, ValueProducer,
         },
         path::Path,
         sync::{BlockOnMany, Blocker},
@@ -54,9 +55,10 @@ impl<T: Copy + Send + Serialize> core::fmt::Debug for ObserverRegistration<T> {
 }
 
 /// Command enum for capture file operations
+#[derive(DefaultProjection)]
 enum DataCaptureFileCommand<T: Copy + Send + Serialize + 'static> {
-    RegisterObserver(ObserverRegistration<T>),
-    WriteValues(Box<dyn Iterator<Item = T> + Send>),
+    RegisterObserver(#[projection(omit)] ObserverRegistration<T>),
+    WriteValues(#[projection(omit)] Box<dyn Iterator<Item = T> + Send>),
     Sync,
     Stop,
 }
@@ -235,7 +237,11 @@ impl DataCaptureFileBuilder {
     where
         T: Copy + Send + Serialize + 'static,
     {
-        let command_oqueue = ConsumableOQueueRef::new(8, self.path.append(&path!(commands)));
+        let command_oqueue = ostd::orpc::oqueue::OQueueBuilder::new()
+            .default_buffer_length(8)
+            .path(self.path.append(&path!(commands)))
+            .allow_consumers()
+            .build();
         let command_producer = command_oqueue
             .attach_value_producer()
             .expect("single purpose OQueue failed.");
