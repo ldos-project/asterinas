@@ -7,9 +7,8 @@
 //! ## Type parameters and erasure
 //!
 //! * `D` describes the queue element (including its lifetime). [`OQueueImplementation<D>`]
-//!   carries it; observer handles erase it behind [`UntypedOQueueImplementation`]. For owned
-//!   elements, `D` is `LifetimelessElementDescriptor<T>`.
-//! * `U` is a query's output type. [`ObservationQuery<D, U>`] and
+//!   carries it; observer handles erase it behind [`UntypedOQueueImplementation`].
+//! * `U` is a projection's output type. [`Projection<D, U>`] and
 //!   [`TypedObservationStream<D, U>`] carry it; the queue erases it in `dyn ObservationStream<D>`.
 //!   Reads and inline callbacks cross that boundary via [`ErasedOutput`] and [`ErasedHandler`].
 //!
@@ -33,6 +32,7 @@ use alloc::{
 };
 use core::{
     any::TypeId,
+    fmt::Display,
     marker::PhantomData,
     ops::DerefMut,
     sync::atomic::{AtomicUsize, Ordering},
@@ -44,15 +44,17 @@ use snafu::ensure;
 
 mod stream;
 
-use self::stream::{
+use stream::{
     ErasedHandler, ErasedOutput, ObservationStream, ReadPosition, ReaderKey, ReaderMode,
     TypedObservationStream,
 };
+
 use crate::{
+    info,
     orpc::{
         oqueue::{
             Cursor, ElementDescriptor, InlineStrongObserver, LifetimelessElementDescriptor,
-            OQueueError, ObservationQuery, ResourceUnavailableSnafu,
+            OQueueError, Projection, ResourceUnavailableSnafu,
             single_thread_ring_buffer::RingBuffer,
         },
         path::Path,
@@ -229,14 +231,14 @@ impl<D: ElementDescriptor + 'static> OQueueImplementation<D> {
         inner.inline_consumer = None;
     }
 
-    /// Attaches a reader to a new query-backed stream. Query sharing can later reuse a stream.
+    /// Attaches a reader to a new projection-backed stream. Projection sharing can later reuse a stream.
     fn attach_observer<U: Copy + Send + 'static>(
         &self,
-        query: ObservationQuery<D, U>,
+        projection: Projection<D, U>,
         len: usize,
         mode: ReaderMode,
     ) -> Result<ObserverKey, OQueueError> {
-        let mut stream = TypedObservationStream::new(query, len);
+        let mut stream = TypedObservationStream::new(projection, len);
         let reader = stream
             .attach_reader(mode)
             .map_err(|_| ResourceUnavailableSnafu.build())?;
@@ -248,35 +250,35 @@ impl<D: ElementDescriptor + 'static> OQueueImplementation<D> {
     /// Attach a strong observer.
     pub(super) fn attach_strong_observer<U>(
         self: &Arc<Self>,
-        query: ObservationQuery<D, U>,
+        projection: Projection<D, U>,
     ) -> Result<super::StrongObserver<U>, OQueueError>
     where
         U: Copy + Send + 'static,
     {
-        self.attach_strong_observer_inner(query, ReaderMode::Strong)
+        self.attach_strong_observer_inner(projection, ReaderMode::Strong)
     }
 
     /// Attach a revocable strong observer that is dropped, rather than blocking producers, when it
     /// falls too far behind.
     pub(super) fn attach_revocable_strong_observer<U>(
         self: &Arc<Self>,
-        query: ObservationQuery<D, U>,
+        projection: Projection<D, U>,
     ) -> Result<super::StrongObserver<U>, OQueueError>
     where
         U: Copy + Send + 'static,
     {
-        self.attach_strong_observer_inner(query, ReaderMode::RevocableStrong)
+        self.attach_strong_observer_inner(projection, ReaderMode::RevocableStrong)
     }
 
     fn attach_strong_observer_inner<U>(
         self: &Arc<Self>,
-        query: ObservationQuery<D, U>,
+        projection: Projection<D, U>,
         mode: ReaderMode,
     ) -> Result<super::StrongObserver<U>, OQueueError>
     where
         U: Copy + Send + 'static,
     {
-        let observer_key = self.attach_observer(query, self.len, mode)?;
+        let observer_key = self.attach_observer(projection, self.len, mode)?;
         let oqueue: Arc<dyn UntypedOQueueImplementation> = self.clone();
         Ok(super::StrongObserver {
             oqueue,
@@ -289,7 +291,7 @@ impl<D: ElementDescriptor + 'static> OQueueImplementation<D> {
     /// Attach a strong observer to the OQueue by calling a strong observer function with each
     /// value.
     ///
-    /// This cannot be combined with the below query based one because the "identity query" cannot
+    /// This cannot be combined with the below projection based one because the "identity projection" cannot
     /// exist for `T: !Copy`.
     pub(super) fn attach_inline_strong_observer(
         self: &Arc<Self>,
@@ -307,8 +309,12 @@ impl<D: ElementDescriptor + 'static> OQueueImplementation<D> {
     }
 
     /// Attach a strong observer to the OQueue by calling a strong observer function with each
-    /// value. The value is passed through a query. This is used for converting a strong-observer
+    /// value. The value is passed through a projection. This is used for converting a strong-observer
     /// attachment into an inline.
+    ///
+    /// This removes the ring buffer associated with `observer_id` so it is no longer valid (and may
+    /// be reallocated). This should *only* be called from something which take ownership of
+    /// observer_id and converts it into the new form.
     ///
     /// This returns a new ID associated with the registered inline attachment. This will not be the
     /// same as the argument.
@@ -324,12 +330,12 @@ impl<D: ElementDescriptor + 'static> OQueueImplementation<D> {
     pub(super) fn attach_weak_observer<U>(
         self: &Arc<Self>,
         history_len: usize,
-        query: ObservationQuery<D, U>,
+        projection: Projection<D, U>,
     ) -> Result<super::WeakObserver<U>, OQueueError>
     where
         U: Copy + Send + 'static,
     {
-        let observer_key = self.attach_observer(query, history_len, ReaderMode::Weak)?;
+        let observer_key = self.attach_observer(projection, history_len, ReaderMode::Weak)?;
         Ok(super::WeakObserver {
             oqueue: self.clone(),
             observer_id: observer_key,
@@ -375,8 +381,8 @@ impl<D: ElementDescriptor + 'static> OQueueImplementation<D> {
         })
     }
 
-    /// Attempt to produce a value by reference. This executes all the queries on `v` and places the
-    /// query results into the appropriate observation ring buffers.
+    /// Attempt to produce a value by reference. This executes all the projections on `v` and places the
+    /// projection results into the appropriate observation ring buffers.
     pub(super) fn try_produce_ref<'a>(&self, v: &'a D::Element<'a>) -> bool {
         let mut inner = self.inner.lock();
         assert!(inner.consumer_ring_buffer.is_none());
@@ -493,10 +499,13 @@ impl<T: Send + 'static> OQueueImplementation<LifetimelessElementDescriptor<T>> {
             } else if let Some(consumer) = &inner.inline_consumer {
                 consumer(v);
             } else {
-                // No consumer attached, so `v` has nowhere to land; warn instead of dropping it
-                // silently.
-                warn!(
-                    "Produced a value into a ConsumableOQueue with no consumer attached; the value is dropped"
+                // No consumer attached, this is often a bug since a command is being dropped, log it.
+                info!(
+                    "Produced a value into a ConsumableOQueue with no consumer attached: {}",
+                    self.path
+                        .as_ref()
+                        .map_or(&"[anonymous]" as &dyn Display, |value| value
+                            as &dyn Display)
                 );
             }
             self.num_full_buffers
@@ -604,7 +613,7 @@ struct OQueueInner<D: ElementDescriptor> {
     /// The number of attached consumers. This is required to detect when the `consumer_ring_buffer`
     /// can be discarded.
     n_consumers: usize,
-    /// A query and result ring, independently of the handles attached to it.
+    /// A projection and result ring, independently of the handles attached to it.
     /// `dyn ObservationStream<D>` erases each stream's output type `U`.
     streams: SlotMap<StreamKey, Box<dyn ObservationStream<D>>>,
     observers: SlotMap<ObserverKey, (StreamKey, ReaderKey)>,
@@ -612,7 +621,7 @@ struct OQueueInner<D: ElementDescriptor> {
     // buffer, or *only* a single observer ring. It would be nice if either could be inlined. As of
     // now, the consumer is always inlined even when it's not in use, and the observer never is.
     // TODO: PERFORMANCE: This needs a way to share ring buffers when multiple consumers use the
-    // same query.
+    // same projection.
     /// Inline strong observers of the message type. These will be called during production.
     inline_strong_observers: SlotMap<InlineObserverKey, InlineObserver<D>>,
     /// The inline consumer if there is one.
@@ -946,7 +955,7 @@ mod test {
         let queue = Arc::new(TestQueue::new(2, false, None));
         let calls = Arc::new(AtomicUsize::new(0));
         let first = queue
-            .attach_strong_observer(ObservationQuery::new_filter({
+            .attach_strong_observer(Projection::new_filter({
                 let calls = calls.clone();
                 move |value: &u32| {
                     calls.fetch_add(1, Ordering::Relaxed);
@@ -1003,7 +1012,7 @@ mod test {
     fn revoking_shared_reader_preserves_other_readers() {
         let queue = Arc::new(TestQueue::new(2, false, None));
         let slow = queue
-            .attach_revocable_strong_observer(ObservationQuery::identity())
+            .attach_revocable_strong_observer(Projection::identity())
             .unwrap();
         let fast = shared_observer(&queue, slow.observer_id);
         assert!(queue.try_produce_ref(&1));

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! Query-backed streams with independently positioned buffered and inline readers.
+//! Projection-backed streams with independently positioned buffered and inline readers.
 
 use alloc::{alloc::AllocError, boxed::Box};
 use core::{
@@ -10,8 +10,8 @@ use core::{
 
 use slotmap::{SlotMap, new_key_type};
 
-use super::super::{
-    Cursor, ElementDescriptor, OQueueError, ObservationQuery, single_thread_ring_buffer::RingBuffer,
+use crate::orpc::oqueue::{
+    Cursor, ElementDescriptor, OQueueError, Projection, single_thread_ring_buffer::RingBuffer,
 };
 
 new_key_type! {
@@ -66,12 +66,12 @@ impl<'a> ErasedOutput<'a> {
 /// The callback's input type `U` is erased until it reaches that stream.
 pub(in crate::orpc::oqueue) type ErasedHandler = Box<dyn Any + Send>;
 
-/// A query-backed sequence of observations and the readers attached to it.
+/// A projection-backed sequence of observations and the readers attached to it.
 ///
-/// A stream evaluates one query on produced queue elements and retains its results in a ring
+/// A stream evaluates one projection on produced queue elements and retains its results in a ring
 /// shared by its buffered readers. Strong readers have independent heads; weak readers access
 /// retained results by cursor. Inline readers receive results directly without a ring head.
-/// The query's output type `U` is erased, while its input descriptor remains `D`.
+/// The projection's output type `U` is erased, while its input descriptor remains `D`.
 pub(super) trait ObservationStream<D: ElementDescriptor>: Send {
     /// Attaches a reader with the requested mode.
     fn attach_reader(&mut self, mode: ReaderMode) -> Result<ReaderKey, AllocError>;
@@ -85,7 +85,7 @@ pub(super) trait ObservationStream<D: ElementDescriptor>: Send {
     /// Revokes full revocable readers.
     fn revoke_full_readers(&mut self);
 
-    /// Runs the query and produces any result to attached readers.
+    /// Runs the projection and produces any result to attached readers.
     fn produce<'a>(&mut self, value: &'a D::Element<'a>);
 
     /// Returns whether a strong reader has an observation or is revoked.
@@ -110,7 +110,7 @@ pub(super) trait ObservationStream<D: ElementDescriptor>: Send {
 }
 
 pub(super) struct TypedObservationStream<D: ElementDescriptor, U> {
-    projection: ObservationQuery<D, U>,
+    projection: Projection<D, U>,
     ring: Option<RingBuffer<U>>,
     len: usize,
     readers: SlotMap<ReaderKey, Reader<U>>,
@@ -124,7 +124,7 @@ enum Reader<U> {
 }
 
 impl<D: ElementDescriptor, U: Copy + Send + 'static> TypedObservationStream<D, U> {
-    pub(super) fn new(projection: ObservationQuery<D, U>, len: usize) -> Self {
+    pub(super) fn new(projection: Projection<D, U>, len: usize) -> Self {
         Self {
             projection,
             ring: None,
