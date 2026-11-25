@@ -6,6 +6,7 @@ pub use alloc::vec;
 use alloc::{collections::BTreeMap, vec::Vec};
 
 pub use inventory;
+use spin::Once;
 
 /// A field in an OQueue type or enum case.
 pub struct Field {
@@ -62,6 +63,8 @@ pub struct AliasRegistration {
 inventory::collect!(Registration);
 inventory::collect!(AliasRegistration);
 
+static CATALOG: Once<BTreeMap<&'static str, TypeMetadata>> = Once::new();
+
 fn merge(existing: &mut TypeMetadata, new: TypeMetadata) {
     if existing.docs.is_empty() {
         existing.docs = new.docs;
@@ -81,19 +84,42 @@ fn merge(existing: &mut TypeMetadata, new: TypeMetadata) {
 ///
 /// A type without a generated description is included as an opaque leaf. The same type can be
 /// included in any number of OQueue metadata files, but only once within each file.
-pub fn reachable(roots: &[&'static str]) -> BTreeMap<&'static str, TypeMetadata> {
-    let mut catalog = BTreeMap::<&'static str, TypeMetadata>::new();
-    for registration in inventory::iter::<Registration> {
-        let description = (registration.describe)();
-        match catalog.entry(description.name) {
-            alloc::collections::btree_map::Entry::Occupied(mut entry) => {
-                merge(entry.get_mut(), description);
-            }
-            alloc::collections::btree_map::Entry::Vacant(entry) => {
-                entry.insert(description);
+pub fn reachable(roots: &[&'static str]) -> BTreeMap<&'static str, Option<&'static TypeMetadata>> {
+    let catalog = CATALOG.call_once(|| {
+        let mut catalog = BTreeMap::<&'static str, TypeMetadata>::new();
+        for registration in inventory::iter::<Registration> {
+            let description = (registration.describe)();
+            match catalog.entry(description.name) {
+                alloc::collections::btree_map::Entry::Occupied(mut entry) => {
+                    merge(entry.get_mut(), description);
+                }
+                alloc::collections::btree_map::Entry::Vacant(entry) => {
+                    entry.insert(description);
+                }
             }
         }
-    }
+        for alias in inventory::iter::<AliasRegistration> {
+            let target = (alias.target)();
+            let description = catalog.entry(target).or_insert_with(|| TypeMetadata {
+                name: target,
+                docs: "",
+                visibility: "",
+                shape: Shape::Opaque,
+                default_projection: None,
+                aliases: Vec::new(),
+            });
+            description.aliases.push(Alias {
+                name: alias.name,
+                docs: alias.docs,
+                target,
+            });
+        }
+        for description in catalog.values_mut() {
+            description.aliases.sort_by_key(|alias| alias.name);
+            description.aliases.dedup_by_key(|alias| alias.name);
+        }
+        catalog
+    });
 
     let mut result = BTreeMap::new();
     let mut pending = roots.to_vec();
@@ -101,25 +127,20 @@ pub fn reachable(roots: &[&'static str]) -> BTreeMap<&'static str, TypeMetadata>
         if result.contains_key(name) {
             continue;
         }
-        let description = catalog.remove(name).unwrap_or(TypeMetadata {
-            name,
-            docs: "",
-            visibility: "",
-            shape: Shape::Opaque,
-            default_projection: None,
-            aliases: Vec::new(),
-        });
-        if let Some(projection) = description.default_projection {
-            pending.push(projection);
-        }
-        let fields = match &description.shape {
-            Shape::Fields(fields) => fields.iter().collect::<Vec<_>>(),
-            Shape::Cases(cases) => cases.iter().flat_map(|case| &case.fields).collect(),
-            Shape::Opaque => Vec::new(),
-        };
-        for field in fields {
-            pending.push(field.type_name);
-            pending.extend(field.related_types.iter().copied());
+        let description = catalog.get(name);
+        if let Some(description) = description {
+            if let Some(projection) = description.default_projection {
+                pending.push(projection);
+            }
+            let fields = match &description.shape {
+                Shape::Fields(fields) => fields.iter().collect::<Vec<_>>(),
+                Shape::Cases(cases) => cases.iter().flat_map(|case| &case.fields).collect(),
+                Shape::Opaque => Vec::new(),
+            };
+            for field in fields {
+                pending.push(field.type_name);
+                pending.extend(field.related_types.iter().copied());
+            }
         }
         result.insert(name, description);
     }
@@ -135,11 +156,13 @@ mod tests {
     #[derive(crate::orpc::oqueue::Projectable)]
     struct Inner {
         /// The value carried by the inner type.
+        #[expect(dead_code)]
         value: u8,
     }
 
     #[derive(crate::orpc::oqueue::Projectable)]
     struct Outer {
+        #[expect(dead_code)]
         inner: Option<Inner>,
     }
 
@@ -166,13 +189,13 @@ mod tests {
     fn reachable_deduplicates_unknown_leaves() {
         let types = reachable(&["missing::Type", "missing::Type"]);
         assert_eq!(types.len(), 1);
-        assert!(matches!(types["missing::Type"].shape, Shape::Opaque));
+        assert!(types["missing::Type"].is_none());
     }
 
     #[ktest]
     fn reachable_resolves_nested_field_names_and_aliases() {
         let types = reachable(&[core::any::type_name::<Outer>()]);
-        let inner = &types[core::any::type_name::<Inner>()];
+        let inner = types[core::any::type_name::<Inner>()].unwrap();
         let Shape::Fields(fields) = &inner.shape else {
             panic!("Inner should have fields");
         };
