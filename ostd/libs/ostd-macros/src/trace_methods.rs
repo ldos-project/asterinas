@@ -5,7 +5,7 @@ use std::iter;
 use heck::{ToSnakeCase, ToUpperCamelCase};
 use proc_macro2::{Span, TokenStream};
 use quote::{format_ident, quote, quote_spanned};
-use syn::{
+use syn1::{
     Attribute, Block, FnArg, Ident, ImplItem, Item, ItemImpl, ItemTrait, Lifetime, Pat, Path,
     ReturnType, Signature, Token, TraitItem, Type, TypePath, Visibility,
     fold::{self, Fold},
@@ -16,7 +16,7 @@ use syn::{
 /// Get an appropriate module name based on a type name.
 fn module_name(type_name: &Ident) -> Ident {
     let name = type_name.to_string().to_snake_case();
-    syn::parse_str(&name).unwrap_or_else(|_| Ident::new_raw(&name, type_name.span()))
+    syn1::parse_str(&name).unwrap_or_else(|_| Ident::new_raw(&name, type_name.span()))
 }
 
 /// The options of a `trace_methods` attribute on an impl.
@@ -29,24 +29,24 @@ pub(crate) struct ImplOptions {
 }
 
 impl Parse for ImplOptions {
-    fn parse(input: syn::parse::ParseStream) -> syn::Result<Self> {
+    fn parse(input: syn1::parse::ParseStream) -> syn1::Result<Self> {
         let mut options = Self::default();
         while !input.is_empty() {
             let name: Ident = input.parse()?;
             if name == "visibility" {
                 if options.visibility.is_some() {
-                    return Err(syn::Error::new(name.span(), "duplicate `visibility`"));
+                    return Err(syn1::Error::new(name.span(), "duplicate `visibility`"));
                 }
                 input.parse::<Token![=]>()?;
                 options.visibility = Some(input.parse()?);
             } else if name == "trait_module" {
                 if options.trait_module.is_some() {
-                    return Err(syn::Error::new(name.span(), "duplicate `trait_module`"));
+                    return Err(syn1::Error::new(name.span(), "duplicate `trait_module`"));
                 }
                 input.parse::<Token![=]>()?;
                 options.trait_module = Some(input.parse()?);
             } else {
-                return Err(syn::Error::new(
+                return Err(syn1::Error::new(
                     name.span(),
                     "expected `visibility` or `trait_module`",
                 ));
@@ -62,7 +62,7 @@ impl Parse for ImplOptions {
 }
 
 /// Removes tracing annotations from a trait or impl for baseline builds.
-pub(crate) fn baseline_trace_methods(mut item: Item) -> syn::Result<TokenStream> {
+pub(crate) fn baseline_trace_methods(mut item: Item) -> syn1::Result<TokenStream> {
     match &mut item {
         Item::Impl(impl_block) => {
             for item in &mut impl_block.items {
@@ -79,7 +79,7 @@ pub(crate) fn baseline_trace_methods(mut item: Item) -> syn::Result<TokenStream>
             }
         }
         _ => {
-            return Err(syn::Error::new_spanned(
+            return Err(syn1::Error::new_spanned(
                 item,
                 "trace_methods must be placed on a trait or impl",
             ));
@@ -92,7 +92,7 @@ pub(crate) fn baseline_trace_methods(mut item: Item) -> syn::Result<TokenStream>
 fn remove_trace_annotations(
     attrs: &mut Vec<Attribute>,
     signature: &mut Signature,
-) -> syn::Result<()> {
+) -> syn1::Result<()> {
     has_trace_attrs(attrs)?;
     take_projection(attrs)?;
     for argument in &mut signature.inputs {
@@ -129,10 +129,10 @@ impl Default for Include {
 
 impl Parse for Include {
     /// Parse an `only = call` or `only = (call, return)` option.
-    fn parse(input: syn::parse::ParseStream) -> syn::Result<Self> {
+    fn parse(input: syn1::parse::ParseStream) -> syn1::Result<Self> {
         let parameter: Ident = input.parse()?;
         if parameter != "only" {
-            return Err(syn::Error::new(parameter.span(), "expected `only`"));
+            return Err(syn1::Error::new(parameter.span(), "expected `only`"));
         }
         input.parse::<Token![=]>()?;
 
@@ -141,14 +141,14 @@ impl Parse for Include {
             return_: false,
         };
 
-        fn parse_choice(input: syn::parse::ParseStream, include: &mut Include) -> syn::Result<()> {
+        fn parse_choice(input: syn1::parse::ParseStream, include: &mut Include) -> syn1::Result<()> {
             if input.peek(Token![return]) {
                 input.parse::<Token![return]>()?;
                 include.return_ = true;
             } else {
                 let target: Ident = input.parse()?;
                 if target != "call" {
-                    return Err(syn::Error::new(
+                    return Err(syn1::Error::new(
                         target.span(),
                         "expected `call` or `return`",
                     ));
@@ -158,9 +158,9 @@ impl Parse for Include {
             Ok(())
         }
 
-        if input.peek(syn::token::Paren) {
+        if input.peek(syn1::token::Paren) {
             let content;
-            syn::parenthesized!(content in input);
+            syn1::parenthesized!(content in input);
             while !content.is_empty() {
                 parse_choice(&content, &mut include)?;
                 if !content.is_empty() {
@@ -292,7 +292,7 @@ impl TraceModulePath {
 pub(crate) fn trace_methods_impl(
     options: ImplOptions,
     mut impl_block: ItemImpl,
-) -> syn::Result<TokenStream> {
+) -> syn1::Result<TokenStream> {
     let self_type = impl_type(&impl_block)?;
     let type_name = self_type.path.segments.last().unwrap().ident.clone();
     let trait_path = impl_block.trait_.as_ref().map(|(_, path, _)| path.clone());
@@ -302,14 +302,14 @@ pub(crate) fn trace_methods_impl(
     let concrete_self_type = Type::Path(self_type.clone());
     let receiver_type = trait_path.as_ref().map_or_else(
         || concrete_self_type.clone(),
-        |path| syn::parse_quote!(dyn #path),
+        |path| syn1::parse_quote!(dyn #path),
     );
     let data_self_type = trait_path.is_none().then_some(concrete_self_type);
     let module_name = module_name(trait_name.as_ref().unwrap_or(&type_name));
     if trait_name.is_none()
         && let Some(trait_module) = &options.trait_module
     {
-        return Err(syn::Error::new_spanned(
+        return Err(syn1::Error::new_spanned(
             trait_module,
             "`trait_module` is only valid on a trait impl",
         ));
@@ -336,7 +336,7 @@ pub(crate) fn trace_methods_impl(
     );
     let generates_types = trait_name.is_none();
     if !generates_types && options.visibility.is_some() {
-        return Err(syn::Error::new_spanned(
+        return Err(syn1::Error::new_spanned(
             &impl_block.self_ty,
             "`visibility` is not valid on a trait impl",
         ));
@@ -344,7 +344,7 @@ pub(crate) fn trace_methods_impl(
     let module_visibility = options
         .visibility
         .clone()
-        .unwrap_or_else(|| syn::parse_quote!(pub));
+        .unwrap_or_else(|| syn1::parse_quote!(pub));
     let context = ExpansionContext {
         event_module,
         trace_module_path,
@@ -374,7 +374,7 @@ pub(crate) fn trace_methods_impl(
             match method.vis {
                 Visibility::Inherited => {
                     event_types.push(
-                        syn::Error::new_spanned(
+                        syn1::Error::new_spanned(
                             &method.sig,
                             "tracing inherent private methods is not allowed",
                         )
@@ -412,15 +412,15 @@ pub(crate) fn trace_methods_impl(
 pub(crate) fn trace_methods_trait(
     options: ImplOptions,
     mut trait_item: ItemTrait,
-) -> syn::Result<TokenStream> {
+) -> syn1::Result<TokenStream> {
     if options.trait_module.is_some() {
-        return Err(syn::Error::new_spanned(
+        return Err(syn1::Error::new_spanned(
             &trait_item.ident,
             "`trait_module` is only valid on a trait impl",
         ));
     }
     if !trait_item.generics.params.is_empty() {
-        return Err(syn::Error::new_spanned(
+        return Err(syn1::Error::new_spanned(
             &trait_item.generics,
             "trace_methods does not support generic traits",
         ));
@@ -428,7 +428,7 @@ pub(crate) fn trace_methods_trait(
 
     let trait_name = trait_item.ident.clone();
     let module_name = module_name(&trait_name);
-    let receiver_type: Type = syn::parse_quote!(dyn #trait_name);
+    let receiver_type: Type = syn1::parse_quote!(dyn #trait_name);
     let receiver_helper = format_ident!("__{}TraceReceiver", trait_name);
     let module_visibility = options.visibility.clone().unwrap_or(trait_item.vis.clone());
     let item_visibility = options.visibility.unwrap_or(trait_item.vis.clone());
@@ -474,7 +474,7 @@ pub(crate) fn trace_methods_trait(
         trait_item.colon_token.get_or_insert_with(Default::default);
         trait_item
             .supertraits
-            .push(syn::parse_quote!(#receiver_helper));
+            .push(syn1::parse_quote!(#receiver_helper));
         let visibility = &trait_item.vis;
         quote! {
             /// A strange trait to allow getting a dyn reference from default methods.
@@ -505,22 +505,22 @@ pub(crate) fn trace_methods_trait(
 }
 
 /// Get the concrete type named by a supported impl.
-fn impl_type(impl_block: &ItemImpl) -> syn::Result<TypePath> {
+fn impl_type(impl_block: &ItemImpl) -> syn1::Result<TypePath> {
     if !impl_block.generics.params.is_empty() {
-        return Err(syn::Error::new_spanned(
+        return Err(syn1::Error::new_spanned(
             &impl_block.generics,
             "trace_methods does not support generic impls",
         ));
     }
 
     let Type::Path(self_type) = impl_block.self_ty.as_ref() else {
-        return Err(syn::Error::new_spanned(
+        return Err(syn1::Error::new_spanned(
             &impl_block.self_ty,
             "trace_methods requires a concrete type",
         ));
     };
     if self_type.qself.is_some() {
-        return Err(syn::Error::new_spanned(
+        return Err(syn1::Error::new_spanned(
             self_type,
             "trace_methods does not support qualified self types",
         ));
@@ -535,7 +535,7 @@ fn instrument_method(
     block: &mut Block,
     context: &ExpansionContext,
     output_projection: Attribute,
-) -> syn::Result<MethodSchema> {
+) -> syn1::Result<MethodSchema> {
     let schema = analyze_signature(
         signature,
         &context.receiver_type,
@@ -573,7 +573,7 @@ fn instrument_method(
         &return_event,
         &return_value_type,
     );
-    *block = syn::parse_quote!({
+    *block = syn1::parse_quote!({
         #[cfg(not(baseline_asterinas))]
         {
             #call_trace
@@ -600,7 +600,7 @@ fn analyze_signature(
     data_self_type: Option<&Type>,
     receiver_helper: Option<&Ident>,
     output_projection: Attribute,
-) -> syn::Result<MethodSchema> {
+) -> syn1::Result<MethodSchema> {
     validate_method(signature)?;
 
     let mut normalizer = TypeNormalizer::default();
@@ -617,7 +617,7 @@ fn analyze_signature(
     let return_type = format_ident!("{type_prefix}Return", span = method_name.span());
     let (output_type, output_span) = match &signature.output {
         ReturnType::Default => (
-            syn::parse_quote_spanned!(method_name.span()=> ()),
+            syn1::parse_quote_spanned!(method_name.span()=> ()),
             method_name.span(),
         ),
         ReturnType::Type(_, ty) => (
@@ -650,7 +650,7 @@ fn event_visibility(visibility: &Visibility) -> Visibility {
     if first.ident == "self" {
         first.ident = Ident::new("super", first.ident.span());
     } else {
-        restricted.path.segments.insert(0, syn::parse_quote!(super));
+        restricted.path.segments.insert(0, syn1::parse_quote!(super));
     }
     restricted.in_token = Some(Default::default());
     Visibility::Restricted(restricted)
@@ -683,9 +683,9 @@ fn generate_event_types(schema: &MethodSchema, visibility: &Visibility) -> Token
 }
 
 /// Check whether a method supports tracing.
-fn validate_method(signature: &Signature) -> syn::Result<()> {
+fn validate_method(signature: &Signature) -> syn1::Result<()> {
     if signature.asyncness.is_some() {
-        return Err(syn::Error::new_spanned(
+        return Err(syn1::Error::new_spanned(
             signature.asyncness,
             "trace does not support async methods",
         ));
@@ -700,7 +700,7 @@ fn method_fields(
     data_self_type: Option<&Type>,
     receiver_helper: Option<&Ident>,
     normalizer: &mut TypeNormalizer,
-) -> syn::Result<Vec<EventField>> {
+) -> syn1::Result<Vec<EventField>> {
     let mut fields = Vec::new();
 
     for argument in &mut signature.inputs {
@@ -715,7 +715,7 @@ fn method_fields(
                     take_projection(&mut receiver.attrs)?
                 } else {
                     // The receiver field already refers to the object whose identity we want.
-                    syn::parse_quote!(#[projection(opaque)])
+                    syn1::parse_quote!(#[projection(opaque)])
                 };
                 let span = receiver.span();
                 let value = if let Some(helper) = receiver_helper {
@@ -740,7 +740,7 @@ fn method_fields(
             }
             FnArg::Typed(argument) => {
                 let Pat::Ident(pattern) = argument.pat.as_ref() else {
-                    return Err(syn::Error::new_spanned(
+                    return Err(syn1::Error::new_spanned(
                         &argument.pat,
                         "trace requires identifier argument patterns",
                     ));
@@ -754,7 +754,7 @@ fn method_fields(
                     .any(|attr| attr.path.is_ident("projection"));
                 let projection = if is_self && !has_projection_attribute {
                     // An explicitly typed `self` gains a borrow in the generated event field.
-                    syn::parse_quote!(#[projection(deref, opaque)])
+                    syn1::parse_quote!(#[projection(deref, opaque)])
                 } else {
                     take_projection(&mut argument.attrs)?
                 };
@@ -818,19 +818,19 @@ fn event_field_name(argument_name: &Ident) -> Ident {
     }
 
     let mut field_name =
-        syn::parse_str::<Ident>(stripped).unwrap_or_else(|_| format_ident!("{stripped}_"));
+        syn1::parse_str::<Ident>(stripped).unwrap_or_else(|_| format_ident!("{stripped}_"));
     field_name.set_span(argument_name.span());
     field_name
 }
 
 /// Get the events in which an argument appears.
-fn take_include(attrs: &mut Vec<Attribute>) -> syn::Result<Include> {
+fn take_include(attrs: &mut Vec<Attribute>) -> syn1::Result<Include> {
     let (mut trace_attrs, other_attrs): (Vec<_>, _) = std::mem::take(attrs)
         .into_iter()
         .partition(|attr| attr.path.is_ident("trace"));
     *attrs = other_attrs;
     if trace_attrs.len() > 1 {
-        return Err(syn::Error::new_spanned(
+        return Err(syn1::Error::new_spanned(
             trace_attrs.pop().unwrap(),
             "duplicate `trace` attribute",
         ));
@@ -842,46 +842,46 @@ fn take_include(attrs: &mut Vec<Attribute>) -> syn::Result<Include> {
 }
 
 /// Remove an explicit field projection, using the borrowed event field's referent by default.
-fn take_projection(attrs: &mut Vec<Attribute>) -> syn::Result<Attribute> {
+fn take_projection(attrs: &mut Vec<Attribute>) -> syn1::Result<Attribute> {
     let (mut projection_attrs, other_attrs): (Vec<_>, _) = std::mem::take(attrs)
         .into_iter()
         .partition(|attr| attr.path.is_ident("projection"));
     *attrs = other_attrs;
     if projection_attrs.len() > 1 {
-        return Err(syn::Error::new_spanned(
+        return Err(syn1::Error::new_spanned(
             projection_attrs.pop().unwrap(),
             "duplicate `projection` attribute",
         ));
     }
     let Some(attr) = projection_attrs.pop() else {
-        return Ok(syn::parse_quote!(#[projection(deref)]));
+        return Ok(syn1::parse_quote!(#[projection(deref)]));
     };
     let options =
-        attr.parse_args_with(syn::punctuated::Punctuated::<Ident, Token![,]>::parse_terminated)?;
+        attr.parse_args_with(syn1::punctuated::Punctuated::<Ident, Token![,]>::parse_terminated)?;
     if let Some(deref) = options.iter().find(|option| *option == "deref") {
-        return Err(syn::Error::new_spanned(
+        return Err(syn1::Error::new_spanned(
             deref,
             "`deref` is added by `trace_methods`",
         ));
     }
-    Ok(syn::parse_quote!(#[projection(deref, #options)]))
+    Ok(syn1::parse_quote!(#[projection(deref, #options)]))
 }
 
 /// Remove a method-level `trace` attribute, rejecting duplicates and arguments.
-fn has_trace_attrs(attrs: &mut Vec<Attribute>) -> syn::Result<bool> {
+fn has_trace_attrs(attrs: &mut Vec<Attribute>) -> syn1::Result<bool> {
     let (mut trace_attrs, other_attrs) = std::mem::take(attrs)
         .into_iter()
         .partition(|attr| attr.path.is_ident("trace"));
     *attrs = other_attrs;
     if trace_attrs.len() > 1 {
-        return Err(syn::Error::new_spanned(
+        return Err(syn1::Error::new_spanned(
             trace_attrs.pop().unwrap(),
             "duplicate `trace` attribute",
         ));
     }
     if let Some(attr) = trace_attrs.pop() {
         if !attr.tokens.is_empty() {
-            return Err(syn::Error::new_spanned(
+            return Err(syn1::Error::new_spanned(
                 attr,
                 "`trace` does not take arguments",
             ));
@@ -999,12 +999,12 @@ struct TypeNormalizer {
 
 impl TypeNormalizer {
     /// Resolve a data type for a trace event.
-    fn normalize_data_type(&mut self, ty: Type, self_type: Option<&Type>) -> syn::Result<Type> {
+    fn normalize_data_type(&mut self, ty: Type, self_type: Option<&Type>) -> syn1::Result<Type> {
         self.self_type = self_type.cloned();
         self.found_self = false;
         let normalized = self.fold_type(ty.clone());
         if self.found_self && self.self_type.is_none() {
-            return Err(syn::Error::new_spanned(
+            return Err(syn1::Error::new_spanned(
                 ty,
                 "`Self` is only supported in self receiver types",
             ));
@@ -1046,7 +1046,7 @@ impl Fold for TypeNormalizer {
             if let Some(self_type) = self.self_type.clone() {
                 let span = type_path.span();
                 let tail = type_path.path.segments.iter().skip(1);
-                let normalized = syn::parse2(quote_spanned!(span=> <#self_type>::#(#tail)::*))
+                let normalized = syn1::parse2(quote_spanned!(span=> <#self_type>::#(#tail)::*))
                     .expect("normalized Self path must be a valid type path");
                 return fold::fold_type_path(self, normalized);
             }
@@ -1065,7 +1065,7 @@ impl Fold for TypeNormalizer {
 
     /// Bind references without an explicit lifetime to the event lifetime and remove mut from
     /// references.
-    fn fold_type_reference(&mut self, mut reference: syn::TypeReference) -> syn::TypeReference {
+    fn fold_type_reference(&mut self, mut reference: syn1::TypeReference) -> syn1::TypeReference {
         if reference.lifetime.is_none() {
             reference.lifetime = Some(Lifetime::new("'__trace", reference.and_token.span));
         }
@@ -1077,7 +1077,7 @@ impl Fold for TypeNormalizer {
 #[cfg(test)]
 mod tests {
     use quote::quote;
-    use syn::parse_quote;
+    use syn1::parse_quote;
 
     use super::*;
 
@@ -1090,7 +1090,7 @@ mod tests {
     }
 
     fn expand_trait_impl(trait_path: &str) -> String {
-        let item = syn::parse_str(&format!(
+        let item = syn1::parse_str(&format!(
             "impl {trait_path} for Worker {{ #[trace] fn process(&self) {{}} }}"
         ))
         .unwrap();
@@ -1211,21 +1211,21 @@ mod tests {
 
     #[test]
     fn parses_named_options() {
-        assert!(syn::parse_str::<ImplOptions>("visibility = pub(crate)").is_ok());
-        assert!(syn::parse_str::<ImplOptions>("trait_module = crate::api").is_ok());
+        assert!(syn1::parse_str::<ImplOptions>("visibility = pub(crate)").is_ok());
+        assert!(syn1::parse_str::<ImplOptions>("trait_module = crate::api").is_ok());
         assert!(
-            syn::parse_str::<ImplOptions>("visibility = pub(crate), trait_module = crate::api")
+            syn1::parse_str::<ImplOptions>("visibility = pub(crate), trait_module = crate::api")
                 .is_ok()
         );
     }
 
     #[test]
     fn parses_only_selection() {
-        let include: Include = syn::parse_str("only = (call, return)").unwrap();
+        let include: Include = syn1::parse_str("only = (call, return)").unwrap();
         assert!(include.call && include.return_);
-        let include: Include = syn::parse_str("only = call").unwrap();
+        let include: Include = syn1::parse_str("only = call").unwrap();
         assert!(include.call && !include.return_);
-        let include: Include = syn::parse_str("only = return").unwrap();
+        let include: Include = syn1::parse_str("only = return").unwrap();
         assert!(!include.call && include.return_);
     }
 
@@ -1237,7 +1237,7 @@ mod tests {
             "#[trace = \"custom\"]",
         ] {
             let impl_block =
-                syn::parse_str(&format!("impl Worker {{ {attr} fn process(&self) {{}} }}"))
+                syn1::parse_str(&format!("impl Worker {{ {attr} fn process(&self) {{}} }}"))
                     .unwrap();
 
             let error = trace_methods_impl(parse_quote!(), impl_block)
@@ -1341,7 +1341,7 @@ mod tests {
             ("pub(in super::super)", "pub (in super :: super :: super)"),
             ("pub(in crate::api)", "pub (in crate :: api)"),
         ] {
-            let impl_block = syn::parse_str(&format!(
+            let impl_block = syn1::parse_str(&format!(
                 "impl Worker {{ #[trace] {method_visibility} fn poll(&self) {{}} }}"
             ))
             .unwrap();

@@ -3,13 +3,13 @@
 //! Stub implementation for orpc which is used to simplify writing code that supports both ORPC and
 //! non-ORPC modes. This is exported as `crate::orpc` when `cfg(baseline_asterinas)` is set.
 
-pub use orpc_macros::baseline_trace_methods as trace_methods;
+pub use ostd_macros::baseline_trace_methods as trace_methods;
 
 /// Baseline exports for OQueue derives used by shared types.
 pub mod oqueue {
-    pub use orpc_macros::ElementNoop as Element;
     pub use ostd_macros::{
-        DefaultProjectionNoop as DefaultProjection, ProjectableNoop as Projectable,
+        DefaultProjectionNoop as DefaultProjection, ElementNoop as Element,
+        ProjectableNoop as Projectable,
     };
 }
 
