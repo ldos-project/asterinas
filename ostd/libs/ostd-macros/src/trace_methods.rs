@@ -4,7 +4,8 @@ use std::iter;
 
 use heck::{ToSnakeCase, ToUpperCamelCase};
 use proc_macro2::{Span, TokenStream};
-use quote::{format_ident, quote, quote_spanned};
+use quote::{ToTokens, format_ident, quote, quote_spanned};
+use serde_json::json;
 use syn::{
     Attribute, Block, FnArg, Ident, ImplItem, Item, ItemImpl, ItemTrait, Lifetime, Pat, Path,
     ReturnType, Signature, Token, TraitItem, Type, TypePath, Visibility,
@@ -12,6 +13,8 @@ use syn::{
     parse::Parse,
     spanned::Spanned,
 };
+
+use crate::metadata;
 
 /// Get an appropriate module name based on a type name.
 fn module_name(type_name: &Ident) -> Ident {
@@ -208,6 +211,7 @@ struct MethodSchema {
     /// Source span of the return type.
     output_span: Span,
     output_projection: Attribute,
+    docs: String,
 }
 
 /// The owner and event namespace of a traced impl.
@@ -363,14 +367,22 @@ pub(crate) fn trace_methods_impl(
             continue;
         }
 
+        let docs = format!(
+            "Call to method:\n{}\n{}",
+            method.sig.to_token_stream(),
+            metadata::docs(&method.attrs)
+        );
+
         let output_projection = take_projection(&mut method.attrs)?;
-        let schema = instrument_method(
+        let mut schema = instrument_method(
             &mut method.sig,
             &mut method.block,
             &context,
             output_projection,
         )?;
+        schema.docs = docs;
         if generates_types {
+            record_method(&schema, &context)?;
             match method.vis {
                 Visibility::Inherited => {
                     event_types.push(
@@ -385,6 +397,7 @@ pub(crate) fn trace_methods_impl(
                     event_types.push(generate_event_types(
                         &schema,
                         &event_visibility(&method.vis),
+                        &module_name,
                     ));
                 }
             }
@@ -451,8 +464,14 @@ pub(crate) fn trace_methods_trait(
             continue;
         }
 
+        let docs = format!(
+            "Call to method:\n{}\n{}",
+            method.sig.to_token_stream(),
+            metadata::docs(&method.attrs)
+        );
+
         let output_projection = take_projection(&mut method.attrs)?;
-        let schema = if let Some(block) = &mut method.default {
+        let mut schema = if let Some(block) = &mut method.default {
             has_traced_default = true;
             instrument_method(&mut method.sig, block, &context, output_projection)?
         } else {
@@ -464,9 +483,12 @@ pub(crate) fn trace_methods_trait(
                 output_projection,
             )?
         };
+        schema.docs = docs;
+        record_method(&schema, &context)?;
         event_types.push(generate_event_types(
             &schema,
             &event_visibility(&item_visibility),
+            &module_name,
         ));
     }
 
@@ -634,7 +656,25 @@ fn analyze_signature(
         output_type,
         output_span,
         output_projection,
+        docs: String::new(),
     })
+}
+
+fn record_method(schema: &MethodSchema, context: &ExpansionContext) -> syn::Result<()> {
+    let owner = &context.owner_name;
+    let method = &schema.method_name;
+    let module = &context.event_module;
+    for (event, ty) in [("call", &schema.call_type), ("return", &schema.return_type)] {
+        let suffix = format!("{owner}.{method}.{event}");
+        metadata::write("method_oqueue", &suffix, || {
+            Ok(json!({
+                "type": metadata::format_type(&quote!(#module::#ty)),
+                "docs": schema.docs,
+                "visibility": "public",
+            }))
+        })?;
+    }
+    Ok(())
 }
 
 /// Adjust a visibility restriction for the generated child module.
@@ -657,7 +697,11 @@ fn event_visibility(visibility: &Visibility) -> Visibility {
 }
 
 /// Define a method's call and return event types.
-fn generate_event_types(schema: &MethodSchema, visibility: &Visibility) -> TokenStream {
+fn generate_event_types(
+    schema: &MethodSchema,
+    visibility: &Visibility,
+    module_name: &Ident,
+) -> TokenStream {
     let call_fields: Vec<_> = schema
         .fields
         .iter()
@@ -668,12 +712,21 @@ fn generate_event_types(schema: &MethodSchema, visibility: &Visibility) -> Token
         .iter()
         .filter(|field| field.include.return_)
         .collect();
-    let call_definition = event_definition(&schema.call_type, &call_fields, None, visibility);
+    let call_definition = event_definition(
+        &schema.call_type,
+        &call_fields,
+        None,
+        visibility,
+        &schema.docs,
+        module_name,
+    );
     let return_definition = event_definition(
         &schema.return_type,
         &return_fields,
         Some((&schema.output_type, &schema.output_projection)),
         visibility,
+        &schema.docs,
+        module_name,
     );
 
     quote! {
@@ -887,7 +940,10 @@ fn event_definition(
     fields: &[&EventField],
     output_type: Option<(&Type, &Attribute)>,
     visibility: &Visibility,
+    docs: &str,
+    module_name: &Ident,
 ) -> TokenStream {
+    let module_name = syn::LitStr::new(&module_name.to_string(), module_name.span());
     let field_definitions = fields.iter().map(|field| {
         let EventField {
             span,
@@ -906,7 +962,9 @@ fn event_definition(
 
     if fields.is_empty() && output_type.is_none() {
         return quote_spanned! { type_name.span() =>
+            #[doc = #docs]
             #[derive(::ostd::orpc::oqueue::Element, ::ostd::orpc::oqueue::DefaultProjection, ::snafu::Serialize)]
+            #[oqueue_metadata(module = #module_name)]
             #visibility struct #type_name;
 
             impl #type_name {
@@ -924,7 +982,9 @@ fn event_definition(
     let output_initializer = output_type.map(|_| quote!(return_value,));
 
     quote_spanned! { type_name.span() =>
+        #[doc = #docs]
         #[derive(::ostd::orpc::oqueue::Element, ::ostd::orpc::oqueue::DefaultProjection)]
+        #[oqueue_metadata(module = #module_name)]
         #visibility struct #type_name<'__trace> {
             #(#field_definitions)*
             #output_field
@@ -1084,6 +1144,21 @@ mod tests {
         ))
         .unwrap();
         expand_impl(parse_quote!(), item)
+    }
+
+    #[test]
+    fn method_docs_reach_generated_event_types() {
+        let item = parse_quote! {
+            trait Socket {
+                /// Binds the socket.
+                #[trace]
+                fn bind(&self, address: SocketAddr);
+            }
+        };
+        let expanded = expand_trait(parse_quote!(), item);
+        assert!(expanded.contains("Binds the socket."));
+        assert!(expanded.contains("Call to method:"));
+        assert!(expanded.contains("oqueue_metadata"));
     }
 
     #[test]

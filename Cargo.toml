@@ -309,9 +309,10 @@ static_assertions = "1.1.0"
 crossbeam-utils = { version = "0.8.21", default-features = false }
 
 # Proc-macro dependencies
+prettyplease = "0.2.37"
 proc-macro2 = { version = "1.0.95", features = ["span-locations"] }
 quote = "1.0.35"
-syn = { version = "2.0.77", features = ["full", "parsing", "fold", "visit-mut"] }
+syn = { version = "2.0.77", features = ["full", "parsing", "fold", "visit", "visit-mut"] }
 
 # Cargo only looks at the profile settings
 # in the Cargo.toml manifest at the root of the workspace

@@ -4,9 +4,11 @@
 
 mod default_projection;
 mod element;
+mod metadata;
 mod parsing_utils;
 mod select;
 mod trace_methods;
+mod trace_structured_data;
 mod tuple_serialize;
 
 use crate::trace_methods::ImplOptions;
@@ -26,7 +28,7 @@ use syn::{Expr, Ident, Item, ItemFn, parse_macro_input};
 /// * `omit` to omit the field from the projection
 /// * `self` to copy the field as if it implemented `Projectable` (only use if the type cannot
 ///   implement `Projectable` due to orphan rules)
-#[proc_macro_derive(DefaultProjection, attributes(projection))]
+#[proc_macro_derive(DefaultProjection, attributes(projection, oqueue_metadata))]
 pub fn default_projection_derive(input: TokenStream) -> TokenStream {
     default_projection::derive(input)
 }
@@ -799,7 +801,32 @@ pub fn element_noop_derive(_input: TokenStream) -> TokenStream {
 ///
 /// This macro generates an `ElementDescriptor` for types with lifetime parameters,
 /// or uses `LifetimelessElementDescriptor` for types without lifetime parameters.
-#[proc_macro_derive(Element)]
+#[proc_macro_derive(Element, attributes(oqueue_metadata))]
 pub fn element_derive(input: TokenStream) -> TokenStream {
     element::element_derive(input)
+}
+
+/// Emit a structured value to a named OQueue, optionally setting `length` and `docs`.
+#[proc_macro]
+pub fn trace_structured_data(input: TokenStream) -> TokenStream {
+    trace_structured_data::expand(input)
+}
+
+/// Record a projectable type alias and its documentation for OQueue metadata.
+#[proc_macro_attribute]
+pub fn projectable(_attr: TokenStream, input: TokenStream) -> TokenStream {
+    let alias = parse_macro_input!(input as syn::ItemType);
+    let name = alias.ident.to_string();
+    let ty = &alias.ty;
+    let visibility = &alias.vis;
+    if let Err(error) = metadata::write("type", &name, || {
+        Ok(serde_json::json!({
+            "docs": metadata::docs(&alias.attrs),
+            "visibility": metadata::format_visibility(visibility),
+            "alias": metadata::format_type(ty),
+        }))
+    }) {
+        return error.into_compile_error().into();
+    }
+    quote!(#alias).into()
 }

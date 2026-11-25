@@ -53,6 +53,7 @@ pub(crate) use self::{
 pub use crate::arch::mm::PagingConsts;
 
 /// Virtual addresses.
+#[crate::orpc::oqueue::projectable]
 pub type Vaddr = usize;
 
 /// Physical addresses.
