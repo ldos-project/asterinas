@@ -8,7 +8,7 @@ use serde::Serialize;
 /// generates a `Serialize` impl which serializes the type as a tuple. Members of the type will be
 /// serialized using their normal `Serialize` impl, and so may serialize into any type.
 ///
-/// See [`orpc_macros::TupleSerialize`] for more details.
+/// See [`ostd_macros::TupleSerialize`] for more details.
 ///
 /// This should not be used as a trait bound, like `T: TupleSerialize`. Instead, just use `T:
 /// Serialize`. That guarantees that your code will work for any serializable `T`, even if it
