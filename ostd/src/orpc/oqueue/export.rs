@@ -42,6 +42,9 @@ pub trait OQueueExport: Send + Sync {
     /// Returns the name of the message type, for use in file metadata.
     fn type_name(&self) -> &'static str;
 
+    /// Returns the original element type before any export projection.
+    fn source_type_name(&self) -> &'static str;
+
     /// Returns whether the underlying OQueue still exists.
     fn is_alive(&self) -> bool;
 
@@ -196,6 +199,10 @@ pub(super) struct OQueueExportHandle<D: ElementDescriptor> {
 impl<D: ElementDescriptor> OQueueExport for OQueueExportHandle<D> {
     fn type_name(&self) -> &'static str {
         self.type_name
+    }
+
+    fn source_type_name(&self) -> &'static str {
+        core::any::type_name::<D::Element<'static>>()
     }
 
     fn is_alive(&self) -> bool {
