@@ -144,5 +144,6 @@ pub(crate) fn element_derive(input: TokenStream) -> TokenStream {
         }
     };
 
-    expanded.into()
+    let runtime = metadata::runtime_registration(&input, None);
+    quote!(#expanded #runtime).into()
 }
