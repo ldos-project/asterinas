@@ -9,7 +9,7 @@ pub use ostd_macros::baseline_trace_methods as trace_methods;
 pub mod oqueue {
     pub use ostd_macros::{
         DefaultProjectionNoop as DefaultProjection, ElementNoop as Element,
-        ProjectableNoop as Projectable,
+        ProjectableNoop as Projectable, projectable,
     };
 }
 

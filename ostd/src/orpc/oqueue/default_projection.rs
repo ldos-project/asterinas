@@ -5,7 +5,7 @@
 use alloc::{boxed::Box, sync::Arc};
 use core::any::type_name;
 
-pub use ostd_macros::{DefaultProjection, Projectable};
+pub use ostd_macros::{DefaultProjection, Projectable, projectable};
 use serde::Serialize;
 pub use zerocopy::{Immutable, IntoBytes, KnownLayout};
 
@@ -217,6 +217,15 @@ mod test {
 
     use super::DefaultProjection;
     use crate::{orpc::oqueue::default_projection::OID, prelude::*};
+
+    #[crate::orpc::oqueue::projectable]
+    type ProjectableAlias = usize;
+
+    #[ktest]
+    fn projectable_alias_uses_default_projection() {
+        let value: ProjectableAlias = 42;
+        assert_eq!(value.default_projection(), 42);
+    }
 
     // If bool is DefaultProjection this should compile.
     // This is worth testing as bool is treated slightly special and only implements IntoBytes and
