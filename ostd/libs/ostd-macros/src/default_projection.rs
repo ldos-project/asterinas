@@ -19,7 +19,12 @@ pub(crate) fn derive(input: TokenStream) -> TokenStream {
         } else {
             metadata::record_type(&input, || Some("::ostd::orpc::oqueue::OID".to_owned()))?;
         }
-        Ok(tokens)
+        let name = &input.ident;
+        let (_, generics, _) = input.generics.split_for_impl();
+        let projection =
+            quote!(<#name #generics as ::ostd::orpc::oqueue::DefaultProjection>::Projection);
+        let runtime = metadata::runtime_registration(&input, Some(projection));
+        Ok(quote!(#tokens #runtime))
     });
     result.unwrap_or_else(syn::Error::into_compile_error).into()
 }
@@ -142,7 +147,7 @@ fn expand_struct(
 
     let tokens = quote! {
         #[doc(hidden)]
-        #[derive(::serde::Serialize)]
+        #[derive(::serde::Serialize, ::ostd::orpc::oqueue::OQueueTypeMetadata)]
         #[serde(bound(serialize = #serde_bound))]
         #projection_definition
 
@@ -272,7 +277,7 @@ fn expand_enum(
     };
     let tokens = quote! {
         #[doc(hidden)]
-        #[derive(::serde::Serialize)]
+        #[derive(::serde::Serialize, ::ostd::orpc::oqueue::OQueueTypeMetadata)]
         #[serde(bound(serialize = #serde_bound))]
         #projection_definition
 
@@ -552,10 +557,12 @@ pub(crate) fn projectable_derive(input: TokenStream) -> TokenStream {
     if let Err(error) = metadata::record_type(&input, || Some("self".to_owned())) {
         return error.into_compile_error().into();
     }
-    let name = input.ident;
+    let name = &input.ident;
     let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
+    let runtime = metadata::runtime_registration(&input, Some(quote!(#name #ty_generics)));
     quote! {
         impl #impl_generics ::ostd::orpc::oqueue::Projectable for #name #ty_generics #where_clause {}
+        #runtime
     }
     .into()
 }
