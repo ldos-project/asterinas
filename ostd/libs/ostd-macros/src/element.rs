@@ -2,9 +2,9 @@
 
 use proc_macro::TokenStream;
 use quote::{format_ident, quote};
-use syn::{GenericParam, Generics, ItemStruct, parse_macro_input};
+use syn::{Data, DeriveInput, GenericParam, Generics, parse_macro_input};
 
-use crate::parsing_utils::generics_to_phantom;
+use crate::{metadata, parsing_utils::generics_to_phantom};
 
 /// Derive macro for the [`Element`] trait.
 ///
@@ -32,7 +32,15 @@ use crate::parsing_utils::generics_to_phantom;
 /// }
 /// ```
 pub(crate) fn element_derive(input: TokenStream) -> TokenStream {
-    let input = parse_macro_input!(input as ItemStruct);
+    let input = parse_macro_input!(input as DeriveInput);
+    if !matches!(input.data, Data::Struct(_)) {
+        return syn::Error::new_spanned(input.ident, "Element requires a struct")
+            .into_compile_error()
+            .into();
+    }
+    if let Err(error) = metadata::record_type(&input, || None) {
+        return error.into_compile_error().into();
+    }
     let struct_ident = &input.ident;
     let vis = &input.vis;
     let generics = &input.generics;

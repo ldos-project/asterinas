@@ -210,7 +210,8 @@ impl<'a> RssDelta<'a> {
             trace_structured_data!(
                 { mm.rss_delta.anon },
                 RssDeltaChangeEvent { increment, current },
-                RssDeltaChangeEvent
+                RssDeltaChangeEvent,
+                docs = "Changes to anonymous resident memory"
             )
         }
 
