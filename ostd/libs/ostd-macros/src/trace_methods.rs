@@ -64,7 +64,10 @@ impl Parse for ImplOptions {
     }
 }
 
-/// Removes tracing annotations from a trait or impl for baseline builds.
+/// Removes tracing annotations while keeping the trait or impl body for baseline builds.
+///
+/// For example, `#[trace] pub fn read(&self, value: u32) -> u32 { value }` becomes the same method
+/// without `#[trace]`; it does not create event types or wrap the method body.
 pub(crate) fn baseline_trace_methods(mut item: Item) -> syn::Result<TokenStream> {
     match &mut item {
         Item::Impl(impl_block) => {
@@ -292,7 +295,11 @@ impl TraceModulePath {
     }
 }
 
-/// Expand a traced impl with call and return events.
+/// Expands traced impl methods into event types and instrumented method bodies.
+///
+/// For example, tracing `Sensor::read(&self, value: u32) -> u32` creates `sensor::ReadCall` and
+/// `sensor::ReadReturn`. The method emits the call event, runs its original body, emits the return
+/// event with `return_value`, and returns that value. A trait impl uses the trait's event types.
 pub(crate) fn trace_methods_impl(
     options: ImplOptions,
     mut impl_block: ItemImpl,
@@ -421,7 +428,11 @@ pub(crate) fn trace_methods_impl(
     })
 }
 
-/// Expand a traced trait with call and return event types.
+/// Expands traced trait methods into call and return event types.
+///
+/// For example, `trait Reader { #[trace] fn read(&self, value: u32) -> u32; }` creates
+/// `reader::ReadCall` and `reader::ReadReturn` while retaining the required method declaration.
+/// A traced default method also has its body instrumented.
 pub(crate) fn trace_methods_trait(
     options: ImplOptions,
     mut trait_item: ItemTrait,
@@ -551,7 +562,11 @@ fn impl_type(impl_block: &ItemImpl) -> syn::Result<TypePath> {
     Ok(self_type.clone())
 }
 
-/// Add call and return tracing to a method.
+/// Wraps a method body with call and return tracing.
+///
+/// For example, `fn read(&self) -> u32 { 1 }` becomes a body that emits `ReadCall`, evaluates
+/// `(|| { 1 })()` into `__return_value`, emits `ReadReturn`, then returns `__return_value`.
+/// The closure preserves `return` statements in the original body.
 fn instrument_method(
     signature: &mut Signature,
     block: &mut Block,
@@ -696,7 +711,10 @@ fn event_visibility(visibility: &Visibility) -> Visibility {
     Visibility::Restricted(restricted)
 }
 
-/// Define a method's call and return event types.
+/// Generates a method's call and return event types from its selected fields.
+///
+/// For example, `read(&self, value: u32) -> u32` yields `ReadCall` with `self_` and `value`, and
+/// `ReadReturn` with those fields plus `return_value`.
 fn generate_event_types(
     schema: &MethodSchema,
     visibility: &Visibility,
@@ -934,7 +952,10 @@ fn has_trace_attrs(attrs: &mut Vec<Attribute>) -> syn::Result<bool> {
     }
 }
 
-/// Define a call or return event type.
+/// Defines one event struct and its constructor.
+///
+/// For example, a `ReadCall` event for `read(&self, value: u32)` has borrowed `self_` and `value`
+/// fields and a `ReadCall::new(self_, value)` constructor.
 fn event_definition(
     type_name: &Ident,
     fields: &[&EventField],
@@ -1009,7 +1030,10 @@ fn event_type(event_module: &TokenStream, type_name: &Ident) -> TokenStream {
     quote!(#event_module::#type_name)
 }
 
-/// Emit an event
+/// Emits an event at the path derived from its owner, method, and call or return phase.
+///
+/// For example, the call event of `Sensor::read` uses a path ending in
+/// `Sensor.read.call` and passes a `ReadCall` value to `__trace_structured_data_at_path!`.
 fn trace_expression(
     context: &ExpansionContext,
     method_name: &Ident,

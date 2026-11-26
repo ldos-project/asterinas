@@ -3,6 +3,11 @@ use proc_macro::TokenStream;
 use quote::{quote, quote_spanned};
 use syn::{Fields, ItemStruct, parse_macro_input, spanned::Spanned};
 
+/// Implements tuple serialization for a named struct, in field declaration order.
+///
+/// For example, `struct Pair { first: u8, second: u16 }` gets a `Serialize` impl that calls
+/// `serialize_tuple(2)`, then serializes `self.first` and `self.second` as tuple elements.
+/// It also implements `TupleSerialize` as a marker.
 pub(crate) fn tuple_serialize_derive(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as ItemStruct);
 

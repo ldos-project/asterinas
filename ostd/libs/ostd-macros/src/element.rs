@@ -31,6 +31,9 @@ use crate::{metadata, parsing_utils::generics_to_phantom};
 ///     payload: String,
 /// }
 /// ```
+/// The `Message` example emits an `Element` impl using
+/// `LifetimelessElementDescriptor<Message>`. The `ConnectCall` example receives a descriptor type
+/// whose `Element<'a>` is `ConnectCall<'a>`. Both types also register runtime metadata.
 pub(crate) fn element_derive(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
     if !matches!(input.data, Data::Struct(_)) {

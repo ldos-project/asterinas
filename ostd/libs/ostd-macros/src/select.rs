@@ -58,7 +58,11 @@ impl Parse for SelectInput {
     }
 }
 
-/// The implementation of the `select!` macro.
+/// Blocks on the clause receivers, then checks each clause once in source order.
+///
+/// For example, `if let value = queue.try_consume() { use_value(value); }` becomes a block-on of
+/// `queue` followed by `if let Some(message) = queue.try_consume() { let value = message; ... }`.
+/// The separate `let` requires the user's pattern to be irrefutable.
 pub(crate) fn select_macro_impl(input: SelectInput) -> TokenStream {
     let blockers: Vec<_> = input
         .clauses

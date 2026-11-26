@@ -7,6 +7,10 @@ use syn::{
     spanned::Spanned as _,
 };
 
+/// Adds context storage and an `OstdError` implementation to an error type.
+///
+/// For example, `enum Failure { Broken }` becomes an enum whose `Broken` variant has a
+/// `context: Box<StackInfo>` field and an `OstdError::stack_info` implementation that returns it.
 pub(crate) fn ostd_error_impl(input: Item) -> TokenStream {
     let ostd_error_trait_impl = match generate_ostd_error_trait_impl(&input) {
         Ok(v) => v,
@@ -157,6 +161,10 @@ pub(crate) fn process_attrs(
     Ok((ret, ret_attrs))
 }
 
+/// Adds the requested context field to a named or unit error variant.
+///
+/// For example, a unit `Broken` variant with the default boxed context becomes
+/// `Broken { context: Box<StackInfo> }`; source and none modes add no field.
 pub(crate) fn ostd_error_process_fields(
     input: &Fields,
     context_handling: VariantContextHandling,
@@ -204,6 +212,10 @@ pub(crate) fn ostd_error_process_fields(
     }
 }
 
+/// Generates the `stack_info` lookup for each context-bearing error variant.
+///
+/// For example, a `Broken { context, .. }` variant produces a match arm that returns
+/// `Some(context)`; a `#[ostd_error(context(source))]` variant delegates to its `source` field.
 pub(crate) fn generate_ostd_error_trait_impl(
     input: &Item,
 ) -> Result<proc_macro2::TokenStream, syn::Error> {

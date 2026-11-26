@@ -9,6 +9,11 @@ use syn::{
 
 use crate::metadata;
 
+/// Expands a type into its projected type, `DefaultProjection` implementation, and type metadata.
+///
+/// For example, `#[derive(DefaultProjection)] struct Packet { sequence: u32 }` generates a
+/// `PacketDefaultProjection` with a projected `sequence` field and an implementation that projects
+/// `self.sequence` into it. The generated type and the source type are registered for OQFS.
 pub(crate) fn derive(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
     let result = expand(&input).and_then(|(tokens, generated)| {
@@ -45,6 +50,10 @@ fn expand(
     .map(|(tokens, definition)| (tokens, Some(definition)))
 }
 
+/// Projects a union to an opaque ID instead of inspecting its active field.
+///
+/// For example, `union Bits { integer: u32, float: f32 }` gets
+/// `type Projection = ::ostd::orpc::oqueue::OID` and projects with `OID::of_ref::<Self>(self)`.
 fn expand_opaque(name: &syn::Ident, generics: &syn::Generics) -> proc_macro2::TokenStream {
     let default_projection: syn::Path = parse_quote!(::ostd::orpc::oqueue::DefaultProjection);
     let (impl_generics, type_generics, where_clause) = generics.split_for_impl();
@@ -60,6 +69,10 @@ fn expand_opaque(name: &syn::Ident, generics: &syn::Generics) -> proc_macro2::To
     }
 }
 
+/// Projects each included struct field into a generated struct of the same shape.
+///
+/// For example, `struct Packet { sequence: u32 }` produces `PacketDefaultProjection` with
+/// `sequence: <u32 as DefaultProjection>::Projection` and projects `self.sequence` into that field.
 fn expand_struct(
     name: &syn::Ident,
     generics: &syn::Generics,
@@ -170,6 +183,10 @@ fn expand_struct(
     Ok((tokens, projection_definition))
 }
 
+/// Projects enum variants into matching variants of a generated projection enum.
+///
+/// For example, `enum State { Ready, Count(u32) }` produces `StateDefaultProjection` with `Ready`
+/// and `Count(<u32 as DefaultProjection>::Projection)` variants.
 fn expand_enum(
     name: &syn::Ident,
     generics: &syn::Generics,
@@ -433,6 +450,10 @@ fn serialize_bounds(projected_types: &[proc_macro2::TokenStream]) -> syn::LitStr
     syn::LitStr::new(&predicates, proc_macro2::Span::call_site())
 }
 
+/// Converts one field into its projected type and value expression.
+///
+/// For example, `#[projection(opaque)] task: Arc<Task>` becomes an `OID` field initialized from
+/// `self.task`; `#[projection(omit)]` contributes no field or initializer.
 fn project_field(
     field: &syn::Field,
     value: proc_macro2::TokenStream,
@@ -552,6 +573,10 @@ fn project_field(
     }
 }
 
+/// Implements `Projectable` for a type and registers its self-projection metadata.
+///
+/// For example, `#[derive(Projectable)] struct Marker { tag: u8 }` emits
+/// `impl Projectable for Marker {}` and records `Marker` as its own default projection.
 pub(crate) fn projectable_derive(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
     if let Err(error) = metadata::record_type(&input, || Some("self".to_owned())) {
