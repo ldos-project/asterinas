@@ -17,7 +17,7 @@ use crate::{
     timer::Jiffies,
 };
 
-#[derive(PartialEq, Eq, Debug, Clone, Copy, Default)]
+#[derive(PartialEq, Eq, Debug, Clone, Copy, Default, DefaultProjection)]
 pub(crate) struct TestMessage {
     pub(crate) x: usize,
 }

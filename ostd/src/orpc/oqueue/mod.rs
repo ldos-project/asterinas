@@ -2,7 +2,13 @@
 
 //! Observable Queues (OQueues)
 //!
-//! TODO: Copy docs from papers and presentation materials.
+//! See the book chapter [Observable
+//! Queues](https://ldos-project.github.io/book/mariposa/oqueues.html) for a conceptual overview of
+//! OQueues and their use in Mariposa.
+//!
+//! ## Construction
+//!
+//! OQueues are constructed using [`OQueueBuilder`].
 //!
 //! ## Traits and types
 //!
@@ -117,6 +123,7 @@ pub mod default_projection;
 mod element;
 pub mod export;
 mod implementation;
+mod oqueue_builder;
 pub mod projection;
 pub mod registry;
 pub mod reply;
@@ -126,291 +133,9 @@ pub use default_projection::{DefaultProjection, OID, OpaqueId, Projectable};
 pub use element::{Element, ElementDescriptor, LifetimelessElementDescriptor};
 pub use export::{CborProducer, CborReader, OQueueExport, ProduceCborError};
 pub use implementation::WakeHook;
+pub use oqueue_builder::{OQueueBuilder, Visibility};
 use ostd_macros::ostd_error;
 pub use projection::Projection;
-
-/// Where a named OQueue is registered.
-pub struct Visibility;
-
-/// Registers in the kernel and exports through `/oqfs`.
-pub struct PublicVisibility;
-/// Registers for kernel lookup only.
-pub struct KernelVisibility;
-/// Does not register the OQueue.
-pub struct NoVisibility;
-
-impl Visibility {
-    /// Kernel lookup and userspace export.
-    #[expect(non_upper_case_globals)]
-    pub const Public: PublicVisibility = PublicVisibility;
-    /// Kernel lookup only.
-    #[expect(non_upper_case_globals)]
-    pub const Kernel: KernelVisibility = KernelVisibility;
-    /// No registration.
-    #[expect(non_upper_case_globals)]
-    pub const None: NoVisibility = NoVisibility;
-}
-
-/// Configures an OQueue before it is created.
-pub struct OQueueBuilder<
-    const ALLOW_CONSUMERS: bool = false,
-    V = PublicVisibility,
-    const USERSPACE_PRODUCIBLE: bool = false,
-> {
-    len: usize,
-    path: BuilderPath,
-    supports_observer_blocking_produce: bool,
-    visibility: PhantomData<V>,
-}
-
-enum BuilderPath {
-    Unset,
-    Named(Path),
-    Anonymous,
-}
-
-impl BuilderPath {
-    fn named(&self) -> Option<Path> {
-        match self {
-            Self::Named(path) => Some(path.clone()),
-            Self::Unset | Self::Anonymous => None,
-        }
-    }
-
-    fn into_option(self) -> Option<Path> {
-        match self {
-            Self::Named(path) => Some(path),
-            Self::Anonymous => None,
-            Self::Unset => panic!("an OQueue needs a path or must be anonymous"),
-        }
-    }
-}
-
-impl Default for OQueueBuilder<false> {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl OQueueBuilder<false> {
-    /// Creates a builder for an observation OQueue.
-    pub fn new() -> Self {
-        Self {
-            len: 1024,
-            path: BuilderPath::Unset,
-            supports_observer_blocking_produce: true,
-            visibility: PhantomData,
-        }
-    }
-}
-
-impl<const ALLOW_CONSUMERS: bool, V, const USERSPACE_PRODUCIBLE: bool>
-    OQueueBuilder<ALLOW_CONSUMERS, V, USERSPACE_PRODUCIBLE>
-{
-    /// Sets the path of the OQueue.
-    pub fn path(mut self, path: Path) -> Self {
-        self.path = BuilderPath::Named(path);
-        self
-    }
-
-    /// Makes the OQueue anonymous and unregistered.
-    pub fn anonymous(self) -> OQueueBuilder<ALLOW_CONSUMERS, NoVisibility, USERSPACE_PRODUCIBLE> {
-        let mut builder = self.visibility(Visibility::None);
-        builder.path = BuilderPath::Anonymous;
-        builder
-    }
-
-    /// Sets where the named OQueue is registered.
-    pub fn visibility<W>(
-        self,
-        _visibility: W,
-    ) -> OQueueBuilder<ALLOW_CONSUMERS, W, USERSPACE_PRODUCIBLE> {
-        OQueueBuilder {
-            len: self.len,
-            path: self.path,
-            supports_observer_blocking_produce: self.supports_observer_blocking_produce,
-            visibility: PhantomData,
-        }
-    }
-
-    /// Sets the default ring buffer length for consumers and strong observers.
-    pub fn default_buffer_length(mut self, len: usize) -> Self {
-        self.len = len;
-        self
-    }
-
-    /// Disallows observers that can block producers.
-    pub fn non_blocking_produce(mut self) -> Self {
-        self.supports_observer_blocking_produce = false;
-        self
-    }
-
-    /// Allows consumers and production by value.
-    pub fn allow_consumers(self) -> OQueueBuilder<true, V, USERSPACE_PRODUCIBLE> {
-        OQueueBuilder {
-            len: self.len,
-            path: self.path,
-            supports_observer_blocking_produce: self.supports_observer_blocking_produce,
-            visibility: PhantomData,
-        }
-    }
-}
-
-impl<const ALLOW_CONSUMERS: bool> OQueueBuilder<ALLOW_CONSUMERS, PublicVisibility> {
-    /// Enables userspace production and consumption.
-    pub fn userspace_producible(self) -> OQueueBuilder<true, PublicVisibility, true> {
-        OQueueBuilder {
-            len: self.len,
-            path: self.path,
-            supports_observer_blocking_produce: self.supports_observer_blocking_produce,
-            visibility: PhantomData,
-        }
-    }
-}
-
-impl<V, const USERSPACE_PRODUCIBLE: bool> OQueueBuilder<false, V, USERSPACE_PRODUCIBLE> {
-    fn build_raw<D: ElementDescriptor + 'static>(self) -> GenericOQueueRef<D> {
-        let path = self.path.into_option();
-        GenericOQueueRef {
-            inner: Arc::new(implementation::OQueueImplementation::new(
-                self.len,
-                false,
-                self.supports_observer_blocking_produce,
-                path,
-            )),
-        }
-    }
-}
-
-impl<V, const USERSPACE_PRODUCIBLE: bool> OQueueBuilder<true, V, USERSPACE_PRODUCIBLE> {
-    fn build_raw<T: Send + 'static>(self) -> ConsumableOQueueRef<T> {
-        let path = self.path.into_option();
-        ConsumableOQueueRef {
-            inner: Arc::new(implementation::OQueueImplementation::new(
-                self.len,
-                true,
-                self.supports_observer_blocking_produce,
-                path,
-            )),
-        }
-    }
-}
-
-impl OQueueBuilder<false> {
-    /// Builds an OQueue and exports its default projection when named.
-    pub fn build<D, U>(self) -> GenericOQueueRef<D>
-    where
-        D: ElementDescriptor + 'static,
-        for<'a> D::Element<'a>: DefaultProjection<Projection = U>,
-        U: Copy + Send + serde::Serialize + 'static,
-    {
-        let path = self.path.named();
-        let queue = self.build_raw();
-        if let Some(path) = path {
-            registry::register_with::<D, U>(&path, &queue.as_any_oqueue());
-        }
-        queue
-    }
-}
-
-impl OQueueBuilder<true> {
-    /// Builds a consumable OQueue and exports its default projection when named.
-    pub fn build<T>(self) -> ConsumableOQueueRef<T>
-    where
-        T: Send + DefaultProjection + 'static,
-    {
-        let path = self.path.named();
-        let queue = self.build_raw();
-        if let Some(path) = path {
-            registry::register_with(&path, &queue.as_any_oqueue());
-        }
-        queue
-    }
-}
-
-impl OQueueBuilder<true, PublicVisibility, true> {
-    /// Builds an OQueue with userspace observation, production, and consumption.
-    pub fn build<T>(self) -> ConsumableOQueueRef<T>
-    where
-        T: Send + serde::Serialize + serde::de::DeserializeOwned + DefaultProjection + 'static,
-    {
-        let path = self.path.named();
-        let queue = self.build_raw();
-        if let Some(path) = path {
-            registry::register_public_producible(&path, &queue);
-        }
-        queue
-    }
-}
-
-impl OQueueBuilder<false, KernelVisibility> {
-    /// Builds an OQueue whose elements implement `DefaultProjection`.
-    pub fn build<D, U>(self) -> GenericOQueueRef<D>
-    where
-        D: ElementDescriptor + 'static,
-        for<'a> D::Element<'a>: DefaultProjection<Projection = U>,
-        U: Copy + Send + serde::Serialize + 'static,
-    {
-        self.build_unprojectable()
-    }
-
-    /// Builds an OQueue without requiring `DefaultProjection`.
-    pub fn build_unprojectable<D: ElementDescriptor + 'static>(self) -> GenericOQueueRef<D> {
-        let path = self.path.named();
-        let queue = self.build_raw();
-        if let Some(path) = path {
-            registry::register_no_export(&path, &queue.as_any_oqueue());
-        }
-        queue
-    }
-}
-
-impl OQueueBuilder<true, KernelVisibility> {
-    /// Builds a consumable OQueue whose elements implement `DefaultProjection`.
-    pub fn build<T: Send + DefaultProjection + 'static>(self) -> ConsumableOQueueRef<T> {
-        self.build_unprojectable()
-    }
-
-    /// Builds a consumable OQueue without requiring `DefaultProjection`.
-    pub fn build_unprojectable<T: Send + 'static>(self) -> ConsumableOQueueRef<T> {
-        let path = self.path.named();
-        let queue = self.build_raw();
-        if let Some(path) = path {
-            registry::register_no_export(&path, &queue.as_any_oqueue());
-        }
-        queue
-    }
-}
-
-impl OQueueBuilder<false, NoVisibility> {
-    /// Builds an OQueue whose elements implement `DefaultProjection`.
-    pub fn build<D, U>(self) -> GenericOQueueRef<D>
-    where
-        D: ElementDescriptor + 'static,
-        for<'a> D::Element<'a>: DefaultProjection<Projection = U>,
-        U: Copy + Send + serde::Serialize + 'static,
-    {
-        self.build_unprojectable()
-    }
-
-    /// Builds an OQueue without requiring `DefaultProjection`.
-    pub fn build_unprojectable<D: ElementDescriptor + 'static>(self) -> GenericOQueueRef<D> {
-        self.build_raw()
-    }
-}
-
-impl OQueueBuilder<true, NoVisibility> {
-    /// Builds a consumable OQueue whose elements implement `DefaultProjection`.
-    pub fn build<T: Send + DefaultProjection + 'static>(self) -> ConsumableOQueueRef<T> {
-        self.build_unprojectable()
-    }
-
-    /// Builds a consumable OQueue without requiring `DefaultProjection`.
-    pub fn build_unprojectable<T: Send + 'static>(self) -> ConsumableOQueueRef<T> {
-        self.build_raw()
-    }
-}
-
 use snafu::Snafu;
 
 use self::implementation::{InlineObserverKey, ObserverKey, WakeEvent};
@@ -2185,7 +1910,7 @@ mod test {
                 .default_buffer_length(2)
                 .path(Path::test())
                 .allow_consumers()
-                .build_unprojectable::<generic_test::TestMessage>(),
+                .build::<generic_test::TestMessage>(),
         );
     }
 
@@ -2197,7 +1922,7 @@ mod test {
                 .default_buffer_length(2)
                 .path(Path::test())
                 .allow_consumers()
-                .build_unprojectable::<generic_test::TestMessage>(),
+                .build::<generic_test::TestMessage>(),
         );
     }
 
@@ -2208,7 +1933,7 @@ mod test {
                 .visibility(Visibility::Kernel)
                 .default_buffer_length(2)
                 .path(Path::test())
-                .build_unprojectable::<<generic_test::TestMessage as Element>::Descriptor>(),
+                .build(),
         );
     }
 
@@ -2220,7 +1945,7 @@ mod test {
                 .default_buffer_length(2)
                 .path(Path::test())
                 .allow_consumers()
-                .build_unprojectable::<generic_test::TestMessage>(),
+                .build::<generic_test::TestMessage>(),
         );
     }
 
@@ -2232,7 +1957,7 @@ mod test {
                 .default_buffer_length(3)
                 .path(Path::test())
                 .allow_consumers()
-                .build_unprojectable::<generic_test::TestMessage>(),
+                .build::<generic_test::TestMessage>(),
         );
     }
 
@@ -2243,7 +1968,7 @@ mod test {
             .default_buffer_length(16)
             .path(Path::test())
             .allow_consumers()
-            .build_unprojectable::<generic_test::TestMessage>();
+            .build::<generic_test::TestMessage>();
         generic_test::test_send_receive_blocker(queue, 32, 3);
     }
 
@@ -2254,13 +1979,13 @@ mod test {
             .default_buffer_length(16)
             .path(Path::test())
             .allow_consumers()
-            .build_unprojectable::<generic_test::TestMessage>();
+            .build::<generic_test::TestMessage>();
         let oqueue2 = OQueueBuilder::new()
             .visibility(Visibility::Kernel)
             .default_buffer_length(16)
             .path(Path::test())
             .allow_consumers()
-            .build_unprojectable::<generic_test::TestMessage>();
+            .build::<generic_test::TestMessage>();
         generic_test::test_send_multi_receive_blocker(oqueue1, oqueue2, 50);
     }
 
@@ -2272,7 +1997,7 @@ mod test {
                 .default_buffer_length(2)
                 .path(Path::test())
                 .allow_consumers()
-                .build_unprojectable::<generic_test::TestMessage>(),
+                .build::<generic_test::TestMessage>(),
         );
     }
 
@@ -2284,7 +2009,7 @@ mod test {
                 .default_buffer_length(4)
                 .path(Path::test())
                 .allow_consumers()
-                .build_unprojectable::<generic_test::TestMessage>(),
+                .build::<generic_test::TestMessage>(),
         );
     }
 
@@ -2296,7 +2021,7 @@ mod test {
                 .default_buffer_length(4)
                 .path(Path::test())
                 .allow_consumers()
-                .build_unprojectable::<generic_test::TestMessage>(),
+                .build::<generic_test::TestMessage>(),
         );
     }
 
@@ -2308,7 +2033,7 @@ mod test {
                 .default_buffer_length(4)
                 .path(Path::test())
                 .allow_consumers()
-                .build_unprojectable::<generic_test::TestMessage>(),
+                .build::<generic_test::TestMessage>(),
         );
     }
 
@@ -2320,72 +2045,67 @@ mod test {
                 .default_buffer_length(4)
                 .path(Path::test())
                 .allow_consumers()
-                .build_unprojectable::<generic_test::TestMessage>(),
+                .build::<generic_test::TestMessage>(),
         );
     }
 
     #[ktest]
-    fn oqueue_path() {
-        let named = OQueueBuilder::new()
-            .visibility(Visibility::Kernel)
-            .default_buffer_length(4)
-            .path(Path::test())
-            .allow_consumers()
-            .build_unprojectable::<u32>();
-        assert_eq!(named.path(), Some(&Path::test()));
-
-        let anon = OQueueBuilder::new()
-            .default_buffer_length(4)
-            .anonymous()
-            .allow_consumers()
-            .build_unprojectable::<u32>();
-        assert_eq!(anon.path(), None);
-    }
-
-    #[ktest]
     fn produce_ref_no_observers() {
-        let queue = OQueueRef::<Message>::new(4, Path::test());
+        let queue: OQueueRef<generic_test::TestMessage> = OQueueBuilder::new()
+            .path(Path::test())
+            .default_buffer_length(4)
+            .build();
         let producer = queue.attach_ref_producer().unwrap();
 
         // Blocking produce should also complete without hanging.
         for i in 1..10 {
-            producer.produce_ref(&new_message(i, "also fast"));
+            producer.produce_ref(&generic_test::TestMessage { x: i });
         }
     }
 
     #[ktest]
     fn produce_no_observers_no_consumer() {
-        let queue = ConsumableOQueueRef::<Message>::new(4, Path::test());
+        let queue: ConsumableOQueueRef<generic_test::TestMessage> = OQueueBuilder::new()
+            .path(Path::test())
+            .default_buffer_length(4)
+            .allow_consumers()
+            .build();
         let producer = queue.attach_value_producer().unwrap();
 
         // Blocking produce should complete without hanging.
         for i in 1..10 {
-            producer.produce(new_message(i, "also nowhere"));
+            producer.produce(generic_test::TestMessage { x: i });
         }
     }
 
     #[ktest]
     fn weak_observer_drop_cleanup() {
-        let queue = OQueueRef::<Message>::new(4, Path::test());
+        let queue: OQueueRef<generic_test::TestMessage> = OQueueBuilder::new()
+            .path(Path::test())
+            .default_buffer_length(4)
+            .build();
         let producer = queue.attach_ref_producer().unwrap();
         let observer = queue
-            .attach_weak_observer(2, Projection::new(|m: &Message| m.id))
+            .attach_weak_observer(2, Projection::new(|m: &generic_test::TestMessage| m.x))
             .unwrap();
 
         // Produce and observe to confirm the observer works.
-        producer.produce_ref(&new_message(10, "before"));
+        producer.produce_ref(&generic_test::TestMessage { x: 10 });
         assert_eq!(observer.weak_observe_recent(1).unwrap(), vec![Some(10)]);
 
         // Drop the weak observer — this should clean up the ring buffer entry.
         drop(observer);
 
         // Produce again; should still succeed without panicking.
-        producer.produce_ref(&new_message(20, "after"));
+        producer.produce_ref(&generic_test::TestMessage { x: 20 });
     }
 
     #[ktest]
     fn has_observers_lifecycle() {
-        let queue = OQueueRef::<Message>::new(4, Path::test());
+        let queue: OQueueRef<generic_test::TestMessage> = OQueueBuilder::new()
+            .path(Path::test())
+            .default_buffer_length(4)
+            .build();
         let producer = queue.attach_ref_producer().unwrap();
 
         // No observers attached yet.
@@ -2393,13 +2113,13 @@ mod test {
 
         // Attach a strong observer.
         let strong = queue
-            .attach_strong_observer(Projection::new(|m: &Message| m.id))
+            .attach_strong_observer(Projection::new(|m: &generic_test::TestMessage| m.x))
             .unwrap();
         assert!(producer.has_observers());
 
         // Attach a weak observer — still true.
         let weak = queue
-            .attach_weak_observer(2, Projection::new(|m: &Message| m.id))
+            .attach_weak_observer(2, Projection::new(|m: &generic_test::TestMessage| m.x))
             .unwrap();
         assert!(producer.has_observers());
 

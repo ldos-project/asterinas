@@ -199,6 +199,8 @@ impl<D: ElementDescriptor + 'static> OQueueImplementation<D> {
     ///
     /// * `len` is the ring buffer length used for consumers and strong-observers.
     /// * `supports_consume` specifies the attachment it allows later.
+    /// * `supports_observer_blocking_produce` specifies whether strong observers which block
+    ///   producers are allowed.
     /// * `path` is the queue's path, or `None` for an anonymous queue.
     pub(crate) fn new(
         mut len: usize,
