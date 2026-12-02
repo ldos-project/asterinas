@@ -73,7 +73,10 @@ mod test {
 
     use super::*;
     use crate::orpc::{
-        oqueue::{ConsumableOQueue as _, OQueue as _, OQueueBase as _, Projection, Visibility},
+        oqueue::{
+            ConsumableOQueue as _, OQueue as _, OQueueBase as _, OQueueBuilder, Projection,
+            Visibility,
+        },
         path::Path,
     };
 
@@ -86,7 +89,7 @@ mod test {
 
         assert_impl_all!(NoLifetime: Element);
 
-        let queue = crate::orpc::oqueue::OQueueBuilder::new()
+        let queue = OQueueBuilder::new()
             .visibility(Visibility::Kernel)
             .default_buffer_length(4)
             .path(Path::test())
@@ -110,7 +113,7 @@ mod test {
         assert_impl_all!(OneLifetime<'static>: Element);
         assert_impl_all!(OneLifetimeDescriptor: ElementDescriptor);
 
-        let queue = crate::orpc::oqueue::OQueueBuilder::new()
+        let queue = OQueueBuilder::new()
             .visibility(Visibility::Kernel)
             .default_buffer_length(4)
             .path(Path::test())
@@ -135,7 +138,7 @@ mod test {
 
         assert_impl_all!(WithTypeParamNoLifetime<usize>: Element);
 
-        let queue = crate::orpc::oqueue::OQueueBuilder::new()
+        let queue = OQueueBuilder::new()
             .visibility(Visibility::Kernel)
             .default_buffer_length(4)
             .path(Path::test())
@@ -160,7 +163,7 @@ mod test {
 
         assert_impl_all!(WithTypeParamDescriptor<u32>: ElementDescriptor);
 
-        let queue = crate::orpc::oqueue::OQueueBuilder::new()
+        let queue = OQueueBuilder::new()
             .visibility(Visibility::Kernel)
             .default_buffer_length(4)
             .path(Path::test())
@@ -188,7 +191,7 @@ mod test {
 
         assert_impl_all!(WithWhereClauseDescriptor<u32>: ElementDescriptor);
 
-        let queue = crate::orpc::oqueue::OQueueBuilder::new()
+        let queue = OQueueBuilder::new()
             .visibility(Visibility::Kernel)
             .default_buffer_length(4)
             .path(Path::test())
@@ -214,7 +217,7 @@ mod test {
 
         assert_impl_all!(MultiTypeParamsDescriptor<u32, usize>: ElementDescriptor);
 
-        let queue = crate::orpc::oqueue::OQueueBuilder::new()
+        let queue = OQueueBuilder::new()
             .visibility(Visibility::Kernel)
             .default_buffer_length(4)
             .path(Path::test())

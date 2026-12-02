@@ -17,7 +17,7 @@ use mariposa_data_capture::DataCaptureFile;
 use ostd::{
     arch::read_tsc,
     orpc::{
-        oqueue::{ConsumableOQueue as _, Consumer, ValueProducer},
+        oqueue::{ConsumableOQueue as _, Consumer, OQueueBuilder, Projectable, ValueProducer},
         sync::{BlockOnMany, Blocker, TimeoutBlocker},
     },
     ostd_error,
@@ -78,7 +78,7 @@ static BUSY_PROCS: AtomicU32 = AtomicU32::new(0);
 aster_cmdline::define_kv_param!("oqbench.busy_procs", BUSY_PROCS);
 
 /// What the kernel asks the peer to do next; mirrored by `Request` in `oqbench_server`.
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, ostd::orpc::oqueue::Projectable)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, Projectable)]
 enum Request {
     /// Time the round trip identified by this sequence number.
     Measure(u64),
@@ -99,9 +99,7 @@ impl Request {
 }
 
 /// Status the userspace peer receives.
-#[derive(
-    Clone, Copy, Debug, Deserialize, PartialEq, Serialize, ostd::orpc::oqueue::Projectable,
-)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize, Projectable)]
 enum PeerSignal {
     /// Attached to every stream and ready to serve requests. Nothing is measured before this.
     Ready,
@@ -252,7 +250,7 @@ fn setup_queues(
     Consumer<[u64; 3]>,
     Consumer<PeerSignal>,
 ) {
-    let request_oqueue = ostd::orpc::oqueue::OQueueBuilder::new()
+    let request_oqueue = OQueueBuilder::new()
         .default_buffer_length(request_capacity as usize)
         .path(ostd::path!(oqbench.request))
         .allow_consumers()
@@ -261,7 +259,7 @@ fn setup_queues(
         .attach_value_producer()
         .expect("the oqbench request OQueue always allows a value producer");
 
-    let reply_oqueue = ostd::orpc::oqueue::OQueueBuilder::new()
+    let reply_oqueue = OQueueBuilder::new()
         .default_buffer_length(reply_capacity as usize)
         .path(ostd::path!(oqbench.reply))
         .userspace_producible()
@@ -271,7 +269,7 @@ fn setup_queues(
         .expect("the oqbench reply OQueue always allows attaching its consumer");
 
     // Two is enough for the whole run: the peer sends `Ready` once and `Done` once.
-    let control_oqueue = ostd::orpc::oqueue::OQueueBuilder::new()
+    let control_oqueue = OQueueBuilder::new()
         .default_buffer_length(2)
         .path(ostd::path!(oqbench.control))
         .userspace_producible()

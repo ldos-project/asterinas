@@ -5,7 +5,8 @@ use core::sync::atomic::Ordering;
 use ostd::{
     cpu::CpuId,
     orpc::oqueue::{
-        ConsumableOQueue as _, InlineConsumer, OQueueBase as _, Projection, WeakObserver,
+        ConsumableOQueue as _, InlineConsumer, OQueueBase as _, OQueueBuilder, Projection,
+        WeakObserver,
     },
     path,
     sync::{LocalIrqDisabled, SpinLock},
@@ -37,7 +38,7 @@ impl UserspacePolicy {
     ///
     /// Panics if that OQueue is already exported, i.e. if this is called twice.
     pub(crate) fn new() -> Self {
-        let oqueue = ostd::orpc::oqueue::OQueueBuilder::new()
+        let oqueue = OQueueBuilder::new()
             .default_buffer_length(OQUEUE_CAPACITY)
             .path(path!(scheduler.select_cpu))
             .userspace_producible()

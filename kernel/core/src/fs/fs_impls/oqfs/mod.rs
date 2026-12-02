@@ -243,7 +243,7 @@ mod tests {
 
     use ostd::{
         orpc::{
-            oqueue::ConsumableOQueue as _,
+            oqueue::{ConsumableOQueue as _, OQueueBuilder},
             path::{Path, PathComponent},
         },
         prelude::*,
@@ -296,7 +296,7 @@ mod tests {
             PathComponent::Name("queue"),
             PathComponent::Index(0),
         ]);
-        let queue = ostd::orpc::oqueue::OQueueBuilder::new()
+        let queue = OQueueBuilder::new()
             .default_buffer_length(16)
             .path(path.clone())
             .allow_consumers()
@@ -374,7 +374,7 @@ mod tests {
             PathComponent::Name("slow"),
             PathComponent::Index(0),
         ]);
-        let queue = ostd::orpc::oqueue::OQueueBuilder::new()
+        let queue = OQueueBuilder::new()
             .default_buffer_length(4)
             .path(path.clone())
             .allow_consumers()
@@ -422,7 +422,7 @@ mod tests {
             PathComponent::Name("decision"),
             PathComponent::Index(0),
         ]);
-        let _queue = ostd::orpc::oqueue::OQueueBuilder::new()
+        let _queue = OQueueBuilder::new()
             .default_buffer_length(4)
             .path(path.clone())
             .userspace_producible()
@@ -494,7 +494,7 @@ mod tests {
             PathComponent::Name("consumefile"),
             PathComponent::Index(0),
         ]);
-        let queue = ostd::orpc::oqueue::OQueueBuilder::new()
+        let queue = OQueueBuilder::new()
             .default_buffer_length(16)
             .path(path.clone())
             .userspace_producible()
@@ -578,7 +578,7 @@ mod tests {
             PathComponent::Name("pollread"),
             PathComponent::Index(0),
         ]);
-        let queue = ostd::orpc::oqueue::OQueueBuilder::new()
+        let queue = OQueueBuilder::new()
             .default_buffer_length(4)
             .path(path.clone())
             .allow_consumers()
@@ -644,7 +644,7 @@ mod tests {
             PathComponent::Name("pollwrite"),
             PathComponent::Index(0),
         ]);
-        let queue = ostd::orpc::oqueue::OQueueBuilder::new()
+        let queue = OQueueBuilder::new()
             .default_buffer_length(4)
             .path(path.clone())
             .userspace_producible()
@@ -709,7 +709,7 @@ mod tests {
             PathComponent::Name("perm_observe"),
             PathComponent::Index(0),
         ]);
-        let _observe_queue = ostd::orpc::oqueue::OQueueBuilder::new()
+        let _observe_queue = OQueueBuilder::new()
             .default_buffer_length(4)
             .path(observe_path.clone())
             .allow_consumers()
@@ -720,7 +720,7 @@ mod tests {
             PathComponent::Name("perm_produce"),
             PathComponent::Index(0),
         ]);
-        let produce_queue = ostd::orpc::oqueue::OQueueBuilder::new()
+        let produce_queue = OQueueBuilder::new()
             .default_buffer_length(4)
             .path(produce_path.clone())
             .userspace_producible()

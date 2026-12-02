@@ -79,9 +79,11 @@ pub(crate) mod oqueues {
 pub fn init_in_first_kthread() {
     #[cfg(not(baseline_asterinas))]
     {
+        use ostd::orpc::oqueue::OQueueBuilder;
+
         // Only support a single strong observer for now - hugepaged.
         oqueues::PAGE_FAULT_OQUEUE.call_once(|| {
-            ostd::orpc::oqueue::OQueueBuilder::new()
+            OQueueBuilder::new()
                 .default_buffer_length(64)
                 .anonymous()
                 .build()

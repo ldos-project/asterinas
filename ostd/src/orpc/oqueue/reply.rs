@@ -6,7 +6,7 @@
 //! (NOTE: Currently, this is just a normal OQueue.)
 
 use crate::orpc::oqueue::{
-    ConsumableOQueue, ConsumableOQueueRef, Consumer, OQueueError, ValueProducer,
+    ConsumableOQueue, ConsumableOQueueRef, Consumer, OQueueBuilder, OQueueError, ValueProducer,
 };
 
 /// The OQueue implementation to use for ephemeral reply queues.
@@ -20,7 +20,7 @@ type ReplyHandlePair<T> = (ValueProducer<T>, Consumer<T>);
 impl<T: Send + 'static> ReplyQueue<T> {
     /// Construct a producer/consumer pair for handling an async message reply.
     pub fn new_pair() -> Result<ReplyHandlePair<T>, OQueueError> {
-        let oqueue = crate::orpc::oqueue::OQueueBuilder::new()
+        let oqueue = OQueueBuilder::new()
             .default_buffer_length(2)
             .anonymous()
             .allow_consumers()

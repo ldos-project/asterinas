@@ -16,7 +16,7 @@
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use ostd::{
-    orpc::oqueue::{ConsumableOQueue, ConsumableOQueueRef, Consumer, ValueProducer},
+    orpc::oqueue::{ConsumableOQueue, ConsumableOQueueRef, Consumer, OQueueBuilder, ValueProducer},
     path,
 };
 
@@ -55,7 +55,7 @@ impl OqfsTest {
 
         // The `userspace_produce_consume` queue is produced and consumed entirely in userspace; the kernel keeps only
         // the strong reference so the queue (and its OQFS export) stays alive.
-        let userspace_produce_consume = ostd::orpc::oqueue::OQueueBuilder::new()
+        let userspace_produce_consume = OQueueBuilder::new()
             .default_buffer_length(CAPACITY)
             .path(path!(oqfs_test.userspace_produce_consume))
             .userspace_producible()
@@ -63,7 +63,7 @@ impl OqfsTest {
 
         // The `observe` queue is observable: the kernel produces into it and userspace reads it
         // through `strong_observe` or `weak_observe`.
-        let observe = ostd::orpc::oqueue::OQueueBuilder::new()
+        let observe = OQueueBuilder::new()
             .default_buffer_length(CAPACITY)
             .path(path!(oqfs_test.observe))
             .allow_consumers()
@@ -73,7 +73,7 @@ impl OqfsTest {
             .expect("the oqfs_test observe OQueue always allows a value producer");
 
         // The `trigger` queue is produced by userspace and consumed by the test thread.
-        let trigger = ostd::orpc::oqueue::OQueueBuilder::new()
+        let trigger = OQueueBuilder::new()
             .default_buffer_length(4)
             .path(path!(oqfs_test.trigger))
             .userspace_producible()
