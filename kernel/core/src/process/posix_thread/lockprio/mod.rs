@@ -225,7 +225,7 @@ pub(super) fn forget_thread(tid: Tid) {
 #[cfg(not(baseline_asterinas))]
 mod decisions {
     use ostd::{
-        orpc::oqueue::{OQueue as _, RefProducer},
+        orpc::oqueue::{OQueue as _, OQueueBuilder, Projectable, RefProducer},
         path,
     };
     use serde::Serialize;
@@ -238,7 +238,7 @@ mod decisions {
     };
 
     /// A change to a PI futex owner's policy.
-    #[derive(Clone, Copy, Debug, Serialize, ostd::orpc::oqueue::Projectable)]
+    #[derive(Clone, Copy, Debug, Serialize, Projectable)]
     pub(crate) struct LockPrioDecision {
         /// The monotonic time of the change, in nanoseconds.
         pub time_ns: u64,
@@ -253,7 +253,7 @@ mod decisions {
 
     pub(crate) fn init() {
         PRODUCER.call_once(|| {
-            let oqueue = ostd::orpc::oqueue::OQueueBuilder::new()
+            let oqueue = OQueueBuilder::new()
                 .default_buffer_length(1024)
                 .path(path!(lockprio.decisions))
                 .build();

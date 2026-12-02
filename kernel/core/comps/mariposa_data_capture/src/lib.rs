@@ -75,7 +75,7 @@ mod tests {
     use aster_block::test_utils::MemoryDisk;
     use ostd::{
         assertion::sleep,
-        orpc::oqueue::{OQueue, OQueueBase, OQueueRef, Projection, registry},
+        orpc::oqueue::{OQueue, OQueueBase, OQueueBuilder, OQueueRef, Projection, registry},
         path,
         prelude::*,
     };
@@ -98,7 +98,7 @@ mod tests {
         let capture_file = builder.build();
 
         // Attach an OQueue to the capture
-        let oqueue: OQueueRef<u32> = ostd::orpc::oqueue::OQueueBuilder::new()
+        let oqueue: OQueueRef<u32> = OQueueBuilder::new()
             .default_buffer_length(4)
             .path(path.clone())
             .build();

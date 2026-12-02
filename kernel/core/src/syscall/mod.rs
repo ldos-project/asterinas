@@ -431,13 +431,16 @@ macro_rules! log_syscall_entry {
 pub(crate) mod oqueue {
     use core::time::Duration;
 
-    use ostd::{orpc::oqueue::OQueueRef, path};
+    use ostd::{
+        orpc::oqueue::{OQueueBuilder, OQueueRef, Projectable},
+        path,
+    };
     use serde::Serialize;
     use spin::Once;
 
     use crate::fs::file::file_table::FileDesc;
 
-    #[derive(Clone, Copy, Serialize, ostd::orpc::oqueue::Projectable)]
+    #[derive(Clone, Copy, Serialize, Projectable)]
     pub(crate) struct SocketOQueueMessage {
         pub fd: FileDesc,
         pub is_close: u8,
@@ -448,7 +451,7 @@ pub(crate) mod oqueue {
 
     pub(crate) fn init_in_first_kthread() {
         SOCKET_OQUEUE.call_once(|| {
-            ostd::orpc::oqueue::OQueueBuilder::new()
+            OQueueBuilder::new()
                 .default_buffer_length(1024)
                 .path(path!(syscall.socket_oqueue))
                 .build()

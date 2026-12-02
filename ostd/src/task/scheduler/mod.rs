@@ -91,11 +91,14 @@ use crate::{
 pub(crate) fn init() {
     #[cfg(all(feature = "capture_scheduling", not(baseline_asterinas)))]
     SCHEDULING_EVENT_PRODUCER.call_once(|| {
-        use crate::{orpc::oqueue::OQueue, path};
+        use crate::{
+            orpc::oqueue::{OQueue, OQueueBuilder},
+            path,
+        };
 
         // TODO(arthurp): This calls the OQueue constructor before the scheduler is running. This is
         // probably safe, but we should have documentation on when and why this is allowed.
-        let oqueue = crate::orpc::oqueue::OQueueBuilder::new()
+        let oqueue = OQueueBuilder::new()
             .default_buffer_length(1024)
             .path(path!(scheduler.events))
             .build();

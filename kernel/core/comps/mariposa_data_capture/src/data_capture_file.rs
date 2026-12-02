@@ -25,7 +25,7 @@ use aster_block::{BLOCK_SIZE, BlockDevice, id::Bid};
 use ostd::{
     orpc::{
         oqueue::{
-            ConsumableOQueue as _, ConsumableOQueueRef, Consumer, DefaultProjection,
+            ConsumableOQueue as _, ConsumableOQueueRef, Consumer, DefaultProjection, OQueueBuilder,
             StrongObserver, ValueProducer,
         },
         path::Path,
@@ -237,7 +237,7 @@ impl DataCaptureFileBuilder {
     where
         T: Copy + Send + Serialize + 'static,
     {
-        let command_oqueue = ostd::orpc::oqueue::OQueueBuilder::new()
+        let command_oqueue = OQueueBuilder::new()
             .default_buffer_length(8)
             .path(self.path.append(&path!(commands)))
             .allow_consumers()

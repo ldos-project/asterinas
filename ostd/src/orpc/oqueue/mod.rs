@@ -558,7 +558,7 @@ pub fn trace_structured_data_at_path<'a, D, U, F>(
             OQueueBuilder::new()
                 .default_buffer_length(length)
                 .path(path.clone())
-                .build::<D, U>()
+                .build()
                 .as_any_oqueue()
         });
         oqueue.attach_ref_producer().unwrap()
