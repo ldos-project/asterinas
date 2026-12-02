@@ -1798,7 +1798,7 @@ mod test {
         let queue = OQueueRef::<Message>::new(4, Path::test());
         let producer = queue.attach_ref_producer().unwrap();
         let observer = queue
-            .attach_weak_observer(2, ObservationQuery::new(|m: &Message| m.id))
+            .attach_weak_observer(2, Projection::new(|m: &Message| m.id))
             .unwrap();
 
         // Produce and observe to confirm the observer works.
@@ -1822,13 +1822,13 @@ mod test {
 
         // Attach a strong observer.
         let strong = queue
-            .attach_strong_observer(ObservationQuery::new(|m: &Message| m.id))
+            .attach_strong_observer(Projection::new(|m: &Message| m.id))
             .unwrap();
         assert!(producer.has_observers());
 
         // Attach a weak observer — still true.
         let weak = queue
-            .attach_weak_observer(2, ObservationQuery::new(|m: &Message| m.id))
+            .attach_weak_observer(2, Projection::new(|m: &Message| m.id))
             .unwrap();
         assert!(producer.has_observers());
 
