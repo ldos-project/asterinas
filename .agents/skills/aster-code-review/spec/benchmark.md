@@ -63,7 +63,7 @@ yq '.[] | select(.defects[].persona == "security") | .problem_id' benchmark/prob
   commit: <rev>                   # REQUIRED. the snapshot to check out (detached HEAD):
                                   #   diff mode -> a full 40-char SHA (fetched by SHA);
                                   #   files mode -> any local commit-ish (e.g. f4e29d67c^).
-  remote: <fetch URL>             # OPTIONAL. where to fetch `commit`; defaults to https://github.com/asterinas/asterinas.
+  remote: <fetch URL>             # OPTIONAL. where to fetch `commit`; defaults to https://github.com/ldos-project/asterinas.
   source: >                       # REQUIRED. freeform provenance + why the problem is leak-free
     ...
   review_mode:                    # REQUIRED. EXACTLY ONE of `diff` / `files`.
@@ -101,7 +101,7 @@ so the two stay comparable.
 `validate_problem_yaml.sh` enforces the invariants (model-free, run by `make check` and as a [`tests/`](../tests/) case):
 `problem_id` unique (its numeric part too, since the harness/CLI select by number);
 a top-level `commit` on every problem — a full-40-char SHA in `diff` mode,
-any commit-ish in `files` mode — with an *optional* `remote` (default upstream);
+any commit-ish in `files` mode — with an *optional* `remote` (default LDOS);
 exactly one of `diff`/`files`; `diff` carries a required `base` ref (e.g. `HEAD^`) and no other keys;
 `files` is non-empty; no obsolete `base_commit`;
 ≥1 defect, each with `desc`,
@@ -133,7 +133,7 @@ Two facts about GitHub — both verified directly — make the copy unnecessary:
 So neither problem kind needs a local copy.
 **PR-derived** commits are ancestors of `asterinas/asterinas`'s `main`
 — permanent by construction,
-and already in every clone — so they cite the upstream `remote`.
+and already in every clone — so they use the default `remote`.
 **Synthetic** commits (a handcrafted regression, a bad commit message) belong to no branch:
 they are pushed to a fork and left **dangling**
 — exactly the "overridden during a PR" case above
@@ -161,7 +161,7 @@ The reviewer has to *reason* the defect out, exactly as it would in real use.
 1. **PR-derived (the strongest signal).**
    A later commit that *fixes* a bug an earlier commit introduced is an ideal problem:
    ideally the earlier change's review would have caught it.
-   The problem cites the **introducing commit** by SHA (its `remote` is upstream),
+   The problem cites the **introducing commit** by SHA,
    reviewed as its diff against its parent,
    and the expected defect is the bug the fix removed.
    Because it is the *introducing* commit,
