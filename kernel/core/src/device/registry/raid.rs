@@ -255,9 +255,9 @@ fn setup_userspace_policy() -> (
     ostd::orpc::oqueue::ValueProducer<selection_policies::SelectionRequestMessage>,
     ostd::orpc::oqueue::Consumer<u32>,
 ) {
-    use ostd::orpc::oqueue::ConsumableOQueue as _;
+    use ostd::orpc::oqueue::{ConsumableOQueue as _, OQueueBuilder};
 
-    let request_oqueue = ostd::orpc::oqueue::OQueueBuilder::new()
+    let request_oqueue = OQueueBuilder::new()
         .default_buffer_length(SELECTION_QUEUE_CAPACITY)
         .path(path!(raid1.selection_request))
         .allow_consumers()
@@ -266,7 +266,7 @@ fn setup_userspace_policy() -> (
         .attach_value_producer()
         .expect("the RAID-1 selection request OQueue always allows a value producer");
 
-    let decision_oqueue = ostd::orpc::oqueue::OQueueBuilder::new()
+    let decision_oqueue = OQueueBuilder::new()
         .default_buffer_length(SELECTION_QUEUE_CAPACITY)
         .path(path!(raid1.decision))
         .userspace_producible()

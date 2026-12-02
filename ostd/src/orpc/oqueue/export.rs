@@ -34,8 +34,7 @@ use super::{
 /// Stored in the export registry so consumers can enumerate and read queues by
 /// [`Path`](crate::orpc::path::Path) without naming the message type. An export can independently
 /// carry an observe attachment, a produce attachment, and a consume attachment:
-/// [`OQueueBuilder`](super::OQueueBuilder) configures the attachments when the queue is built. This is a factory: attaching mints a fresh
-/// per-reader (or per-writer) handle.
+/// [`OQueueBuilder`](super::OQueueBuilder) configures the attachments when the queue is built.
 pub trait OQueueExport: Send + Sync {
     /// Returns the name of the message type, for use in file metadata.
     fn type_name(&self) -> &'static str;
@@ -438,7 +437,11 @@ mod test {
     use core::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
-    use crate::{orpc::oqueue::Visibility, path, prelude::*};
+    use crate::{
+        orpc::oqueue::{OQueueBuilder, Visibility, registry},
+        path,
+        prelude::*,
+    };
 
     /// Decode a self-delimiting CBOR stream of records, as produced by a reader.
     fn decode_records(buf: &[u8]) -> Vec<u64> {
@@ -453,12 +456,12 @@ mod test {
     #[ktest]
     fn handle_serves_observe_and_produce_independently() {
         let path = path!(export.bidirectional[1]);
-        let queue = crate::orpc::oqueue::OQueueBuilder::new()
+        let queue = OQueueBuilder::new()
             .default_buffer_length(16)
             .path(path.clone())
             .userspace_producible()
             .build::<usize>();
-        let handle = crate::orpc::oqueue::registry::lookup_export(&path).unwrap();
+        let handle = registry::lookup_export(&path).unwrap();
         assert!(handle.supports_observe());
         assert!(handle.supports_produce());
         assert!(handle.supports_consume());
@@ -493,7 +496,7 @@ mod test {
 
     #[ktest]
     fn reader_on_ready_runs_after_each_produce() {
-        let queue = crate::orpc::oqueue::OQueueBuilder::new()
+        let queue = OQueueBuilder::new()
             .visibility(Visibility::Kernel)
             .default_buffer_length(4)
             .path(path!(export.wake_hook[0]))

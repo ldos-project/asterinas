@@ -136,6 +136,8 @@ impl BlockDevice {
 
         #[cfg(not(baseline_asterinas))]
         {
+            use ostd::orpc::oqueue::OQueueBuilder;
+
             let block_device_server = Arc::new(BlockDevice {
                 device,
                 queue: BioRequestSingleQueue::with_max_nr_segments_per_bio(
@@ -143,7 +145,7 @@ impl BlockDevice {
                 ),
                 name,
                 partition_manager: PartitionManager::new(),
-                bio_completion_oqueue: ostd::orpc::oqueue::OQueueBuilder::new()
+                bio_completion_oqueue: OQueueBuilder::new()
                     .default_buffer_length(4096)
                     .path(ostd::path!(io.block_io.bio_completion[unique]))
                     .build(),

@@ -285,14 +285,15 @@ mod test {
     use super::*;
     use crate::{
         orpc::oqueue::{
-            ConsumableOQueue as _, LifetimelessElementDescriptor, OQueue as _, Visibility,
+            ConsumableOQueue as _, LifetimelessElementDescriptor, OQueue as _, OQueueBuilder,
+            OQueueRef, Visibility,
         },
         path, path_pattern,
         prelude::*,
     };
 
     fn new_oqueue(path: &Path) -> ConsumableOQueueRef<usize> {
-        crate::orpc::oqueue::OQueueBuilder::new()
+        OQueueBuilder::new()
             .visibility(Visibility::Kernel)
             .default_buffer_length(4)
             .path(path.clone())
@@ -380,7 +381,7 @@ mod test {
     #[ktest]
     fn export_registration_and_streaming() {
         let path = path!(observe.test[1]);
-        let queue = crate::orpc::oqueue::OQueueBuilder::new()
+        let queue = OQueueBuilder::new()
             .default_buffer_length(16)
             .path(path.clone())
             .allow_consumers()
@@ -416,7 +417,7 @@ mod test {
     #[ktest]
     fn export_is_independent_per_open() {
         let path = path!(observe.multi[1]);
-        let queue = crate::orpc::oqueue::OQueueBuilder::new()
+        let queue = OQueueBuilder::new()
             .default_buffer_length(16)
             .path(path.clone())
             .allow_consumers()
@@ -445,7 +446,7 @@ mod test {
     #[ktest]
     fn export_replaces_dead_entry_after_cleanup() {
         let path = path!(observe.dup[1]);
-        let queue1 = crate::orpc::oqueue::OQueueBuilder::new()
+        let queue1 = OQueueBuilder::new()
             .default_buffer_length(4)
             .path(path.clone())
             .allow_consumers()
@@ -458,7 +459,7 @@ mod test {
         clean_exports();
         assert!(lookup_export(&path).is_none());
 
-        let _queue2 = crate::orpc::oqueue::OQueueBuilder::new()
+        let _queue2 = OQueueBuilder::new()
             .default_buffer_length(4)
             .path(path.clone())
             .allow_consumers()
@@ -473,7 +474,7 @@ mod test {
     #[should_panic]
     fn export_rejects_duplicate_live_export() {
         let path = path!(observe.dup2[1]);
-        let _queue1 = crate::orpc::oqueue::OQueueBuilder::new()
+        let _queue1 = OQueueBuilder::new()
             .default_buffer_length(4)
             .path(path.clone())
             .allow_consumers()
@@ -481,7 +482,7 @@ mod test {
 
         // A second, live export at the same path must fail loudly rather than being silently
         // dropped (it is a one-stream-per-path programming error).
-        let _queue2 = crate::orpc::oqueue::OQueueBuilder::new()
+        let _queue2 = OQueueBuilder::new()
             .default_buffer_length(4)
             .path(path.clone())
             .allow_consumers()
@@ -491,7 +492,7 @@ mod test {
     #[ktest]
     fn builder_populates_both_maps() {
         let path = path!(observe.both[1]);
-        let _queue = crate::orpc::oqueue::OQueueBuilder::new()
+        let _queue = OQueueBuilder::new()
             .path(path.clone())
             .allow_consumers()
             .build::<usize>();
@@ -506,7 +507,7 @@ mod test {
         struct Sample(u64);
 
         let path = path!(observe.proj[1]);
-        let queue = crate::orpc::oqueue::OQueueBuilder::new()
+        let queue = OQueueBuilder::new()
             .visibility(Visibility::Kernel)
             .default_buffer_length(16)
             .path(path.clone())
@@ -541,12 +542,11 @@ mod test {
         }
 
         let path = path!(observe.borrowed[1]);
-        let queue: crate::orpc::oqueue::OQueueRef<Borrowed> =
-            crate::orpc::oqueue::OQueueBuilder::new()
-                .visibility(Visibility::Kernel)
-                .default_buffer_length(4)
-                .path(path.clone())
-                .build_unprojectable();
+        let queue: OQueueRef<Borrowed> = OQueueBuilder::new()
+            .visibility(Visibility::Kernel)
+            .default_buffer_length(4)
+            .path(path.clone())
+            .build_unprojectable();
         register_with_projection(
             &path,
             &queue.as_any_oqueue(),
