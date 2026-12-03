@@ -876,7 +876,7 @@ impl<U: Copy + Send + 'static> StrongObserver<U> {
     /// run in the producer context.
     ///
     /// This consumes `self`, because the messages will now be observed via a different mechanism.
-    /// This will return an error if switching to inline is impossible.
+    /// Returns [`OQueueError::Revoked`] if this observer has been revoked.
     ///
     ///  ## WARNING
     ///

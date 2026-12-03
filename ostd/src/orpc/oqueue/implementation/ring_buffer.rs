@@ -8,7 +8,7 @@ use core::any::Any;
 use slotmap::{SlotMap, new_key_type};
 
 use crate::orpc::oqueue::{
-    Cursor, ElementDescriptor, OQueueError, Projection, single_thread_ring_buffer::RingBuffer,
+    Cursor, ElementDescriptor, Projection, single_thread_ring_buffer::RingBuffer,
 };
 
 new_key_type! {
@@ -40,25 +40,31 @@ pub(super) trait ObservationRingBuffer<D: ElementDescriptor>: Send {
     /// Attaches a reader with the requested mode.
     fn attach_reader(&mut self, mode: ReaderMode) -> Result<ReaderKey, AllocError>;
 
+    /// Returns whether the reader is still attached.
+    fn contains_reader(&self, reader: ReaderKey) -> bool;
+
     /// Detaches a reader, returning whether none remain.
     fn detach_reader(&mut self, reader: ReaderKey) -> bool;
 
     /// Returns whether a full, non-revocable reader blocks production.
     fn blocks_production(&self) -> bool;
 
-    /// Revokes full revocable readers.
-    fn revoke_full_readers(&mut self);
+    /// Removes full revocable readers, returning how many were removed.
+    fn revoke_full_readers(&mut self) -> usize;
+
+    /// Returns whether any readers remain.
+    fn has_readers(&self) -> bool;
 
     /// Runs the projection and produces any result to attached readers.
     fn produce<'a>(&mut self, value: &'a D::Element<'a>);
 
-    /// Returns whether a strong reader has an observation or is revoked.
+    /// Returns whether a strong reader has an observation.
     fn can_get(&self, reader: ReaderKey) -> bool;
 
     /// Returns the oldest and newest retained cursors.
     fn cursor_bounds(&self) -> (Cursor, Cursor);
 
-    /// Writes an observation iff this returns `Ok(true)`.
+    /// Writes an observation iff this returns `true`.
     ///
     /// # Safety
     /// `dest` must point to aligned, writable storage for this ring buffer's output type.
@@ -67,7 +73,7 @@ pub(super) trait ObservationRingBuffer<D: ElementDescriptor>: Send {
         reader: ReaderKey,
         position: ReadPosition,
         dest: *mut (),
-    ) -> Result<bool, OQueueError>;
+    ) -> bool;
 
     /// Drains this reader and switches it to inline observation, preserving other readers.
     fn make_inline(&mut self, reader: ReaderKey, handler: ErasedHandler);
@@ -83,7 +89,6 @@ pub(super) struct TypedObservationRingBuffer<D: ElementDescriptor, U> {
 enum Reader<U> {
     Strong { head: usize, revocable: bool },
     Weak,
-    Revoked,
     Inline(Box<dyn Fn(&U) + Send>),
 }
 
@@ -125,6 +130,10 @@ impl<D: ElementDescriptor, U: Copy + Send + 'static> ObservationRingBuffer<D>
         Ok(self.readers.insert(reader))
     }
 
+    fn contains_reader(&self, reader: ReaderKey) -> bool {
+        self.readers.contains_key(reader)
+    }
+
     fn detach_reader(&mut self, reader: ReaderKey) -> bool {
         if let Some(Reader::Strong { head, .. }) = self.readers.remove(reader) {
             self.ring.as_mut().unwrap().remove_strong_reader(head);
@@ -143,27 +152,35 @@ impl<D: ElementDescriptor, U: Copy + Send + 'static> ObservationRingBuffer<D>
         })
     }
 
-    fn revoke_full_readers(&mut self) {
-        if let Some(ring) = &mut self.ring {
-            for reader in self.readers.values_mut() {
-                if let Reader::Strong {
-                    head,
-                    revocable: true,
-                } = reader
-                    && ring.is_head_full(*head)
-                {
-                    ring.remove_strong_reader(*head);
-                    *reader = Reader::Revoked;
-                }
+    fn revoke_full_readers(&mut self) -> usize {
+        let Some(ring) = &mut self.ring else {
+            return 0;
+        };
+        let before = self.readers.len();
+        self.readers.retain(|_, reader| {
+            if let Reader::Strong {
+                head,
+                revocable: true,
+            } = reader
+                && ring.is_head_full(*head)
+            {
+                ring.remove_strong_reader(*head);
+                return false;
             }
+            true
+        });
+        let revoked = before - self.readers.len();
+        if revoked != 0 {
+            self.release_unused_ring();
         }
-        self.release_unused_ring();
+        revoked
+    }
+
+    fn has_readers(&self) -> bool {
+        !self.readers.is_empty()
     }
 
     fn produce<'a>(&mut self, value: &'a D::Element<'a>) {
-        if self.ring.is_none() && self.readers.values().all(|r| matches!(r, Reader::Revoked)) {
-            return;
-        }
         if let Some(value) = self.projection.call(value) {
             if let Some(ring) = &mut self.ring {
                 let rejected = ring.try_produce(value);
@@ -180,7 +197,6 @@ impl<D: ElementDescriptor, U: Copy + Send + 'static> ObservationRingBuffer<D>
     fn can_get(&self, reader: ReaderKey) -> bool {
         match self.readers[reader] {
             Reader::Strong { head, .. } => self.ring.as_ref().unwrap().can_get_for_head(head),
-            Reader::Revoked => true,
             _ => unreachable!("only buffered strong observers have readiness checks"),
         }
     }
@@ -198,10 +214,7 @@ impl<D: ElementDescriptor, U: Copy + Send + 'static> ObservationRingBuffer<D>
         reader: ReaderKey,
         position: ReadPosition,
         dest: *mut (),
-    ) -> Result<bool, OQueueError> {
-        if matches!(self.readers[reader], Reader::Revoked) {
-            return super::super::RevokedSnafu.fail();
-        }
+    ) -> bool {
         let ring = self
             .ring
             .as_mut()
@@ -214,9 +227,9 @@ impl<D: ElementDescriptor, U: Copy + Send + 'static> ObservationRingBuffer<D>
         if let Some(value) = value {
             // SAFETY: The caller supplies storage for this ring buffer's U.
             unsafe { dest.cast::<U>().write(value) };
-            Ok(true)
+            true
         } else {
-            Ok(false)
+            false
         }
     }
 
@@ -224,15 +237,14 @@ impl<D: ElementDescriptor, U: Copy + Send + 'static> ObservationRingBuffer<D>
         let handler = *handler
             .downcast::<Box<dyn Fn(&U) + Send>>()
             .expect("inline callback must match the ring buffer's output type");
-        if let Reader::Strong { head, .. } = self.readers[reader] {
-            let ring = self.ring.as_mut().unwrap();
-            while let Some(value) = ring.try_strong_observe(head) {
-                handler(&value);
-            }
-            ring.remove_strong_reader(head);
-        } else {
-            debug_assert!(matches!(self.readers[reader], Reader::Revoked));
+        let Reader::Strong { head, .. } = self.readers[reader] else {
+            unreachable!("only buffered strong observers can become inline");
+        };
+        let ring = self.ring.as_mut().unwrap();
+        while let Some(value) = ring.try_strong_observe(head) {
+            handler(&value);
         }
+        ring.remove_strong_reader(head);
         self.readers[reader] = Reader::Inline(handler);
         self.release_unused_ring();
     }

@@ -11,11 +11,11 @@
 //! * `U` is a projection's output type. [`Projection<D, U>`] and
 //!   [`TypedObservationRingBuffer<D, U>`] carry it; the queue erases it in `dyn ObservationRingBuffer<D>`.
 //!   Reads cross that boundary via a raw destination pointer, and inline callbacks use [`ErasedHandler`].
-//! 
+//!
 //! ## Inline observer handling
-//! 
+//!
 //! Inline are handled two different ways:
-//! 
+//!
 //! 1. Inline observers attached with [`OQueueRef::attach_inline_strong_observer`] are called
 //!    directly with the element, without any projection. These are stored in
 //!    [`OQueueInner::inline_strong_observers`].
@@ -66,7 +66,7 @@ use crate::{
     orpc::{
         oqueue::{
             Cursor, ElementDescriptor, InlineStrongObserver, LifetimelessElementDescriptor,
-            OQueueError, Projection, ResourceUnavailableSnafu,
+            OQueueError, Projection, ResourceUnavailableSnafu, RevokedSnafu,
             single_thread_ring_buffer::RingBuffer,
         },
         path::Path,
@@ -382,8 +382,14 @@ impl<D: ElementDescriptor + 'static> OQueueImplementation<D> {
 impl<D: ElementDescriptor + 'static> OQueueImplementation<D> {
     /// Revokes slow readers and checks all required buffers for space.
     fn prepare_produce(&self, inner: &mut OQueueInner<D>) -> bool {
-        for ring_buffer in inner.observer_ring_buffers.values_mut() {
-            ring_buffer.revoke_full_readers();
+        let mut revoked = 0;
+        inner.observer_ring_buffers.retain(|_, ring_buffer| {
+            revoked += ring_buffer.revoke_full_readers();
+            ring_buffer.has_readers()
+        });
+        if revoked != 0 {
+            let previous = self.n_attached.fetch_sub(revoked, Ordering::Relaxed);
+            debug_assert!(previous >= revoked, "n_attached would underflow");
         }
         let ready = inner
             .observer_ring_buffers
@@ -673,7 +679,7 @@ type InlineHandler<D> = Box<dyn for<'a> Fn(&'a <D as ElementDescriptor>::Element
 
 enum InlineObserver<D: ElementDescriptor> {
     Direct(InlineHandler<D>),
-    RingBuffer(RingBufferKey, ReaderKey),
+    RingBuffer(ObserverKey),
 }
 
 impl<D: ElementDescriptor> OQueueInner<D> {
@@ -694,32 +700,32 @@ impl<D: ElementDescriptor> OQueueInner<D> {
         newly_full
     }
 
-    /// Get the ring buffer and reader ID for a given observer.
-    fn observer(&self, id: ObserverKey) -> (&dyn ObservationRingBuffer<D>, ReaderKey) {
-        (
-            self.observer_ring_buffers[id.ring_buffer].as_ref(),
-            id.reader,
-        )
+    /// Gets a registered reader's ring buffer.
+    fn observer(&self, id: ObserverKey) -> Option<&dyn ObservationRingBuffer<D>> {
+        let ring_buffer = self.observer_ring_buffers.get(id.ring_buffer)?;
+        ring_buffer
+            .contains_reader(id.reader)
+            .then_some(ring_buffer.as_ref())
     }
 
-    /// Get the ring buffer and reader ID for a given observer.
-    fn observer_mut(&mut self, id: ObserverKey) -> (&mut dyn ObservationRingBuffer<D>, ReaderKey) {
-        (
-            self.observer_ring_buffers[id.ring_buffer].as_mut(),
-            id.reader,
-        )
+    /// Gets a registered reader's ring buffer mutably.
+    fn observer_mut(&mut self, id: ObserverKey) -> Option<&mut dyn ObservationRingBuffer<D>> {
+        let ring_buffer = self.observer_ring_buffers.get_mut(id.ring_buffer)?;
+        ring_buffer
+            .contains_reader(id.reader)
+            .then_some(ring_buffer.as_mut())
     }
 
-    /// Returns whether removing this reader freed a blocking ring.
-    fn detach_reader(&mut self, ring_buffer_key: RingBufferKey, reader: ReaderKey) -> bool {
-        let ring_buffer = &mut self.observer_ring_buffers[ring_buffer_key];
+    /// Detaches a registered reader, returning whether it freed a blocking ring.
+    fn detach_reader(&mut self, id: ObserverKey) -> Option<bool> {
+        let ring_buffer = self.observer_mut(id)?;
         let was_full = ring_buffer.blocks_production();
-        let empty = ring_buffer.detach_reader(reader);
+        let empty = ring_buffer.detach_reader(id.reader);
         let freed = was_full && !ring_buffer.blocks_production();
         if empty {
-            self.observer_ring_buffers.remove(ring_buffer_key);
+            self.observer_ring_buffers.remove(id.ring_buffer);
         }
-        freed
+        Some(freed)
     }
 }
 
@@ -727,8 +733,7 @@ impl<D: ElementDescriptor> OQueueInner<D> {
 /// conceptually take the observed type `U` as a type parameter, but this is not possible in a
 /// dyn-compatible trait. [`ObservationRingBuffer<D>`] erases `U` separately.
 pub(super) trait UntypedOQueueImplementation: Sync + Send {
-    /// Release any resources held by observer with the given ID. Using that `observer_id` again may
-    /// produce UB.
+    /// Releases resources held by the observer, if it is still registered.
     fn detach_observer(&self, observer_id: ObserverKey);
 
     /// Release any resources held by inline observer with the given key.
@@ -830,7 +835,9 @@ pub(super) trait UntypedOQueueImplementation: Sync + Send {
 impl<D: ElementDescriptor + 'static> UntypedOQueueImplementation for OQueueImplementation<D> {
     fn detach_observer(&self, observer_id: ObserverKey) {
         let mut inner = self.inner.lock();
-        let freed = inner.detach_reader(observer_id.ring_buffer, observer_id.reader);
+        let Some(freed) = inner.detach_reader(observer_id) else {
+            return;
+        };
         let v = self.n_attached.fetch_sub(1, Ordering::Relaxed);
         debug_assert!(v > 0, "n_attached would underflow");
         let freed = self.unfull(freed);
@@ -842,10 +849,10 @@ impl<D: ElementDescriptor + 'static> UntypedOQueueImplementation for OQueueImple
 
     fn detach_inline_strong_observer(&self, inline_observer_id: InlineObserverKey) {
         let mut inner = self.inner.lock();
-        if let Some(InlineObserver::RingBuffer(ring_buffer, reader)) =
+        if let Some(InlineObserver::RingBuffer(observer_id)) =
             inner.inline_strong_observers.remove(inline_observer_id)
         {
-            inner.detach_reader(ring_buffer, reader);
+            inner.detach_reader(observer_id);
         }
         let v = self.n_attached.fetch_sub(1, Ordering::Relaxed);
         debug_assert!(v > 0, "n_attached would underflow");
@@ -858,10 +865,12 @@ impl<D: ElementDescriptor + 'static> UntypedOQueueImplementation for OQueueImple
         dest: *mut (),
     ) -> Result<bool, OQueueError> {
         let mut inner = self.inner.lock();
-        let (ring_buffer, reader) = inner.observer_mut(observer_id);
+        let ring_buffer = inner
+            .observer_mut(observer_id)
+            .ok_or_else(|| RevokedSnafu.build())?;
         let was_full = ring_buffer.blocks_production();
         // SAFETY: The caller supplies storage for this observer's output type.
-        let ret = unsafe { ring_buffer.read_into(reader, ReadPosition::Next, dest) }?;
+        let ret = unsafe { ring_buffer.read_into(observer_id.reader, ReadPosition::Next, dest) };
         let freed = self.unfull(was_full && !ring_buffer.blocks_production());
         drop(inner);
         if freed {
@@ -876,17 +885,15 @@ impl<D: ElementDescriptor + 'static> UntypedOQueueImplementation for OQueueImple
         handler: ErasedHandler,
     ) -> Result<InlineObserverKey, OQueueError> {
         let mut inner = self.inner.lock();
-        let ObserverKey {
-            ring_buffer: ring_buffer_key,
-            reader,
-        } = observer_id;
-        let ring_buffer = &mut inner.observer_ring_buffers[ring_buffer_key];
+        let ring_buffer = inner
+            .observer_mut(observer_id)
+            .ok_or_else(|| RevokedSnafu.build())?;
         let was_full = ring_buffer.blocks_production();
-        ring_buffer.make_inline(reader, handler);
+        ring_buffer.make_inline(observer_id.reader, handler);
         let freed = self.unfull(was_full && !ring_buffer.blocks_production());
         let key = inner
             .inline_strong_observers
-            .insert(InlineObserver::RingBuffer(ring_buffer_key, reader));
+            .insert(InlineObserver::RingBuffer(observer_id));
         drop(inner);
         if freed {
             self.wake_space_freed();
@@ -916,9 +923,11 @@ impl<D: ElementDescriptor + 'static> UntypedOQueueImplementation for OQueueImple
         dest: *mut (),
     ) -> Result<bool, OQueueError> {
         let mut inner = self.inner.lock();
-        let (ring_buffer, reader) = inner.observer_mut(observer_id);
+        let ring_buffer = inner
+            .observer_mut(observer_id)
+            .expect("weak observers are never revoked");
         // SAFETY: The caller supplies storage for this observer's output type.
-        unsafe { ring_buffer.read_into(reader, ReadPosition::At(cursor), dest) }
+        Ok(unsafe { ring_buffer.read_into(observer_id.reader, ReadPosition::At(cursor), dest) })
     }
 
     fn wait(&self, observer_id: ObserverKey, cursor: Cursor) {
@@ -932,17 +941,28 @@ impl<D: ElementDescriptor + 'static> UntypedOQueueImplementation for OQueueImple
     }
 
     fn newest_cursor(&self, observer_id: ObserverKey) -> Cursor {
-        self.inner.lock().observer(observer_id).0.cursor_bounds().1
+        self.inner
+            .lock()
+            .observer(observer_id)
+            .expect("weak observers are never revoked")
+            .cursor_bounds()
+            .1
     }
 
     fn oldest_cursor(&self, observer_id: ObserverKey) -> Cursor {
-        self.inner.lock().observer(observer_id).0.cursor_bounds().0
+        self.inner
+            .lock()
+            .observer(observer_id)
+            .expect("weak observers are never revoked")
+            .cursor_bounds()
+            .0
     }
 
     fn can_strong_observe(&self, observer_id: ObserverKey) -> bool {
         let inner = self.inner.lock();
-        let (ring_buffer, reader) = inner.observer(observer_id);
-        ring_buffer.can_get(reader)
+        inner
+            .observer(observer_id)
+            .is_none_or(|ring_buffer| ring_buffer.can_get(observer_id.reader))
     }
 
     fn enqueue_observe_waker(&self, waker: &Arc<crate::sync::Waker>) -> WakerKey {
@@ -1085,21 +1105,43 @@ mod test {
             slow.try_strong_observe(),
             Err(OQueueError::Revoked { .. })
         ));
-        let observed = Arc::new(AtomicUsize::new(0));
-        let _inline = slow
-            .strong_observe_inline({
-                let observed = observed.clone();
-                move |value| {
-                    observed.store(*value as usize, Ordering::Relaxed);
-                }
-            })
-            .unwrap();
-        assert_eq!(observed.load(Ordering::Relaxed), 0);
+        assert!(matches!(
+            slow.strong_observe_inline(|_| panic!("revoked callback must not run")),
+            Err(OQueueError::Revoked { .. })
+        ));
+        assert_eq!(queue.n_attached.load(Ordering::Relaxed), 1);
         assert!(!queue.can_produce());
         assert_eq!(fast.try_strong_observe().unwrap(), Some(2));
         assert!(queue.try_produce_ref(&3));
         assert_eq!(fast.try_strong_observe().unwrap(), Some(3));
-        assert_eq!(observed.load(Ordering::Relaxed), 3);
+    }
+
+    #[ktest]
+    fn revoking_last_reader_removes_observer_ring() {
+        let queue = Arc::new(TestQueue::new(2, false, None));
+        let observer = queue
+            .attach_revocable_strong_observer(Projection::identity())
+            .unwrap();
+        assert!(queue.try_produce_ref(&1));
+        assert!(queue.try_produce_ref(&2));
+        assert!(queue.inner.lock().observer_ring_buffers.is_empty());
+        assert!(!queue.has_observers());
+
+        let replacement = queue
+            .attach_strong_observer(Projection::identity())
+            .unwrap();
+        assert!(queue.can_strong_observe(observer.observer_id));
+        assert!(matches!(
+            observer.strong_observe(),
+            Err(OQueueError::Revoked { .. })
+        ));
+        assert!(matches!(
+            observer.strong_observe_inline(|_| panic!("revoked callback must not run")),
+            Err(OQueueError::Revoked { .. })
+        ));
+        assert!(queue.has_observers());
+        assert!(queue.try_produce_ref(&3));
+        assert_eq!(replacement.try_strong_observe().unwrap(), Some(3));
     }
 
     #[ktest]
