@@ -984,7 +984,7 @@ impl<U: Copy + Send + 'static> WeakObserver<U> {
             )
         }?;
         if success {
-            // SAFETY: try_strong_observe_into returned Ok(true).
+            // SAFETY: weak_observe_into returned Ok(true).
             Ok(Some(unsafe { ret.assume_init() }))
         } else {
             Ok(None)

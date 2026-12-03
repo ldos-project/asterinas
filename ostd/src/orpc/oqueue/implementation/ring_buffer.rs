@@ -3,10 +3,7 @@
 //! Projection-backed ring buffers with independently positioned buffered and inline readers.
 
 use alloc::{alloc::AllocError, boxed::Box};
-use core::{
-    any::{Any, TypeId},
-    marker::PhantomData,
-};
+use core::any::Any;
 
 use slotmap::{SlotMap, new_key_type};
 
@@ -27,39 +24,6 @@ pub(super) enum ReaderMode {
 pub(super) enum ReadPosition {
     Next,
     At(Cursor),
-}
-
-/// A destination whose type is guaranteed by its observer handle.
-/// It erases the output type `U` when passed through the ring buffer interface.
-pub(super) struct ErasedOutput<'a> {
-    /// Writable storage for `U`, passed through the ring buffer interface as an untyped pointer.
-    pointer: *mut (),
-    #[cfg(debug_assertions)]
-    /// The `TypeId` of erased `U`, checked against the ring buffer in debug builds.
-    type_id: TypeId,
-    lifetime: PhantomData<&'a mut ()>,
-}
-
-impl<'a> ErasedOutput<'a> {
-    /// # Safety
-    /// `pointer` must be aligned storage for the handle's output type, for `'a`.
-    pub(super) unsafe fn new(pointer: *mut (), _type_id: TypeId) -> Self {
-        Self {
-            pointer,
-            #[cfg(debug_assertions)]
-            type_id: _type_id,
-            lifetime: PhantomData,
-        }
-    }
-
-    /// # Safety
-    /// `U` must be the output type of the handle that supplied this destination.
-    unsafe fn write<U: 'static>(self, value: U) {
-        #[cfg(debug_assertions)]
-        debug_assert_eq!(self.type_id, TypeId::of::<U>());
-        // SAFETY: The constructor and caller guarantee writable storage of type U.
-        unsafe { self.pointer.cast::<U>().write(value) };
-    }
 }
 
 /// A boxed typed callback, downcast once when attaching it to a ring buffer.
@@ -97,12 +61,12 @@ pub(super) trait ObservationRingBuffer<D: ElementDescriptor>: Send {
     /// Writes an observation iff this returns `Ok(true)`.
     ///
     /// # Safety
-    /// `output` must be valid storage for this ring buffer's output type.
+    /// `dest` must point to aligned, writable storage for this ring buffer's output type.
     unsafe fn read_into(
         &mut self,
         reader: ReaderKey,
         position: ReadPosition,
-        output: ErasedOutput<'_>,
+        dest: *mut (),
     ) -> Result<bool, OQueueError>;
 
     /// Drains this reader and switches it to inline observation, preserving other readers.
@@ -233,7 +197,7 @@ impl<D: ElementDescriptor, U: Copy + Send + 'static> ObservationRingBuffer<D>
         &mut self,
         reader: ReaderKey,
         position: ReadPosition,
-        output: ErasedOutput<'_>,
+        dest: *mut (),
     ) -> Result<bool, OQueueError> {
         if matches!(self.readers[reader], Reader::Revoked) {
             return super::super::RevokedSnafu.fail();
@@ -249,7 +213,7 @@ impl<D: ElementDescriptor, U: Copy + Send + 'static> ObservationRingBuffer<D>
         };
         if let Some(value) = value {
             // SAFETY: The caller supplies storage for this ring buffer's U.
-            unsafe { output.write(value) };
+            unsafe { dest.cast::<U>().write(value) };
             Ok(true)
         } else {
             Ok(false)

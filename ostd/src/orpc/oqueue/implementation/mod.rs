@@ -10,7 +10,19 @@
 //!   carries it; observer handles erase it behind [`UntypedOQueueImplementation`].
 //! * `U` is a projection's output type. [`Projection<D, U>`] and
 //!   [`TypedObservationRingBuffer<D, U>`] carry it; the queue erases it in `dyn ObservationRingBuffer<D>`.
-//!   Reads and inline callbacks cross that boundary via [`ErasedOutput`] and [`ErasedHandler`].
+//!   Reads cross that boundary via a raw destination pointer, and inline callbacks use [`ErasedHandler`].
+//! 
+//! ## Inline observer handling
+//! 
+//! Inline are handled two different ways:
+//! 
+//! 1. Inline observers attached with [`OQueueRef::attach_inline_strong_observer`] are called
+//!    directly with the element, without any projection. These are stored in
+//!    [`OQueueInner::inline_strong_observers`].
+//! 2. Inline observers converted via [`StrongObserver::convert_to_inline`] are called with the
+//!    projection's output type. These are stored in [`OQueueInner::observer_ring_buffers`]. There
+//!    may not be a real allocated ring buffer, but the [`ObservationRingBuffer`] handles the
+//!    projection.
 //!
 //! ## Terminology
 //!
@@ -45,7 +57,7 @@ use snafu::ensure;
 mod ring_buffer;
 
 use ring_buffer::{
-    ErasedHandler, ErasedOutput, ObservationRingBuffer, ReadPosition, ReaderKey, ReaderMode,
+    ErasedHandler, ObservationRingBuffer, ReadPosition, ReaderKey, ReaderMode,
     TypedObservationRingBuffer,
 };
 
@@ -842,16 +854,14 @@ impl<D: ElementDescriptor + 'static> UntypedOQueueImplementation for OQueueImple
     unsafe fn try_strong_observe_into(
         &self,
         observer_id: ObserverKey,
-        type_id: TypeId,
+        _type_id: TypeId,
         dest: *mut (),
     ) -> Result<bool, OQueueError> {
         let mut inner = self.inner.lock();
         let (ring_buffer, reader) = inner.observer_mut(observer_id);
         let was_full = ring_buffer.blocks_production();
         // SAFETY: The caller supplies storage for this observer's output type.
-        let ret = unsafe {
-            ring_buffer.read_into(reader, ReadPosition::Next, ErasedOutput::new(dest, type_id))
-        }?;
+        let ret = unsafe { ring_buffer.read_into(reader, ReadPosition::Next, dest) }?;
         let freed = self.unfull(was_full && !ring_buffer.blocks_production());
         drop(inner);
         if freed {
@@ -887,12 +897,12 @@ impl<D: ElementDescriptor + 'static> UntypedOQueueImplementation for OQueueImple
     unsafe fn strong_observe_into(
         &self,
         observer_id: ObserverKey,
-        _type_id: TypeId,
+        type_id: TypeId,
         dest: *mut (),
     ) -> Result<(), OQueueError> {
         self.observe_wait_queue.wait_until(|| {
             // SAFETY: The requirements of try_strong_observe_into are the same as this function.
-            let r = unsafe { self.try_strong_observe_into(observer_id, _type_id, dest) };
+            let r = unsafe { self.try_strong_observe_into(observer_id, type_id, dest) };
             if let Ok(false) = r { None } else { Some(r) }
         })?;
         Ok(())
@@ -908,13 +918,7 @@ impl<D: ElementDescriptor + 'static> UntypedOQueueImplementation for OQueueImple
         let mut inner = self.inner.lock();
         let (ring_buffer, reader) = inner.observer_mut(observer_id);
         // SAFETY: The caller supplies storage for this observer's output type.
-        unsafe {
-            ring_buffer.read_into(
-                reader,
-                ReadPosition::At(cursor),
-                ErasedOutput::new(dest, _type_id),
-            )
-        }
+        unsafe { ring_buffer.read_into(reader, ReadPosition::At(cursor), dest) }
     }
 
     fn wait(&self, observer_id: ObserverKey, cursor: Cursor) {
