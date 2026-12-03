@@ -350,7 +350,7 @@ impl<D: ElementDescriptor + 'static> OQueueImplementation<D> {
         observer_id: ObserverKey,
         handler_fn: Box<dyn Fn(&U) + Send + 'static>,
     ) -> Result<InlineObserverKey, OQueueError> {
-        this.make_observer_inline(observer_id, Box::new(handler_fn))
+        this.convert_strong_observer_to_inline(observer_id, Box::new(handler_fn))
     }
 
     /// Attach a weak observer.
@@ -804,7 +804,7 @@ pub(super) trait UntypedOQueueImplementation: Sync + Send {
     ) -> Result<bool, OQueueError>;
 
     /// Converts one reader without disturbing the ring buffer's other readers.
-    fn make_observer_inline(
+    fn convert_strong_observer_to_inline(
         &self,
         observer_id: ObserverKey,
         handler: ErasedHandler,
@@ -870,7 +870,7 @@ impl<D: ElementDescriptor + 'static> UntypedOQueueImplementation for OQueueImple
         Ok(ret)
     }
 
-    fn make_observer_inline(
+    fn convert_strong_observer_to_inline(
         &self,
         observer_id: ObserverKey,
         handler: ErasedHandler,
@@ -1004,7 +1004,7 @@ mod test {
 
     #[ktest]
     fn weak_observer_is_counted() {
-        let queue = Arc::new(TestQueue::new(2, false, true, None));
+        let queue = Arc::new(TestQueue::new(2, false, None));
         let weak = queue
             .attach_weak_observer(1, Projection::identity())
             .unwrap();
