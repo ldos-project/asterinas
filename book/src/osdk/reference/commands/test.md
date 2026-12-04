@@ -39,6 +39,8 @@ and in another terminal,
 $  gdb /root/asterinas/target/x86_64-unknown-none/debug/ostd-osdk-bin -ex "target remote :1234"
 ```
 
+See the [kernel ktest debugging guide](../../../kernel/advanced-instructions.md#debugging-a-ktest-with-gdb) for an example.
+
 ## Examples
 - Execute tests that include *foo* in their names
 using QEMU with 3GB of memory

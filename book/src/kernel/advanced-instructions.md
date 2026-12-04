@@ -23,19 +23,34 @@ The unit tests for these crates are empowered by OSDK.
 make ktest
 ```
 
-To test an individual crate in kernel mode, enter the directory of the crate and invoke `cargo osdk test`.
+When running `cargo osdk build`, `run`, or `test` directly against Asterinas or Mariposa,
+set the repository's Rust compiler wrapper first.
+It enables the x86 FPU features needed to compile `mariposa-fpu` when a crate depends on it.
 
 ```bash
-cd asterinas/ostd
-cargo osdk test
+export RUSTC_WRAPPER="$PWD/tools/rustc-wrapper.sh"
+cd ostd
+CONSOLE=ttyS0 cargo osdk test --kcmd-args=earlycon
 ```
 
-To match `make ktest` more closely and get better performance use:
+Add a test function name after `test` to run just that test.
+`earlycon` and `CONSOLE=ttyS0` guarantee that output from early boot and ktest environments is properly shown in the terminal.
+Add `--qemu-args="-accel kvm"` to use KVM acceleration. It is the default for `make ktest`, but can interfere with debugging in a few cases.
+
+#### Debugging a ktest with GDB
+
+Add `--gdb-server=wait-client,addr=127.0.0.1:1234` to the test command.
+In a second terminal, run GDB with the ELF path printed on the `Kernel image:` line:
 
 ```bash
-cd asterinas/ostd
-cargo osdk test --qemu-args="-accel kvm"
+gdb /path/to/test-kernel -ex "target remote 127.0.0.1:1234"
 ```
+
+To catch an assertion failure, stop at the panic handler: `br __ostd_panic_handler`.
+You can also put a break point on specific test methods: `br fully::qualified::name`.
+
+If you enabled KVM, use `hbreak __ostd_panic_handler` instead.
+See the [OSDK test reference](../osdk/reference/commands/test.md#options) for details.
 
 ## Integration test
 
