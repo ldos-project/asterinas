@@ -705,113 +705,84 @@ fn method_fields(
 
     for argument in &mut signature.inputs {
         match argument {
-            FnArg::Receiver(receiver) if receiver.colon_token.is_none() => {
+            FnArg::Receiver(receiver) => {
                 let include = take_include(&mut receiver.attrs)?;
-                let projection = if receiver
+                let is_typed = receiver.colon_token.is_some();
+                let has_projection = receiver
                     .attrs
                     .iter()
-                    .any(|attr| attr.path().is_ident("projection"))
-                {
+                    .any(|attr| attr.path().is_ident("projection"));
+                let projection = if has_projection {
                     take_projection(&mut receiver.attrs)?
+                } else if is_typed {
+                    syn::parse_quote!(#[projection(deref, opaque)])
                 } else {
-                    // The receiver field already refers to the object whose identity we want.
+                    // The receiver already refers to the object whose identity we want.
                     syn::parse_quote!(#[projection(opaque)])
                 };
                 let span = receiver.span();
-                let value = if let Some(helper) = receiver_helper {
-                    if receiver.reference.is_some() {
-                        quote_spanned!(span=> #helper::__as_dyn(self))
-                    } else {
-                        quote_spanned!(span=> #helper::__as_dyn(&self))
-                    }
-                } else if receiver.reference.is_some() {
-                    quote_spanned!(span=> self)
-                } else {
-                    quote_spanned!(span=> &self)
-                };
-                fields.push(EventField {
-                    span,
-                    name: format_ident!("self_", span = span),
-                    ty: receiver_type.clone(),
-                    value,
-                    include,
-                    projection,
-                });
-            }
-            argument => {
-                let (ident, ty, attrs, include, span) = match argument {
-                    FnArg::Receiver(receiver) => {
-                        let include = take_include(&mut receiver.attrs)?;
-                        let span = receiver.span();
-                        (
-                            Ident::new("self", receiver.self_token.span),
-                            &receiver.ty,
-                            &mut receiver.attrs,
-                            include,
-                            span,
-                        )
-                    }
-                    FnArg::Typed(argument) => {
-                        let Pat::Ident(pattern) = argument.pat.as_ref() else {
-                            return Err(syn::Error::new_spanned(
-                                &argument.pat,
-                                "trace requires identifier argument patterns",
-                            ));
-                        };
-                        let include = take_include(&mut argument.attrs)?;
-                        let span = argument.span();
-                        (
-                            pattern.ident.clone(),
-                            &argument.ty,
-                            &mut argument.attrs,
-                            include,
-                            span,
-                        )
-                    }
-                };
-                let is_self = ident == "self";
-                let has_projection_attribute =
-                    attrs.iter().any(|attr| attr.path().is_ident("projection"));
-                let projection = if is_self && !has_projection_attribute {
-                    // An explicitly typed `self` gains a borrow in the generated event field.
-                    syn::parse_quote!(#[projection(deref, opaque)])
-                } else {
-                    take_projection(attrs)?
-                };
-                let is_trait_receiver = is_self && matches!(receiver_type, Type::TraitObject(_));
-                let name = event_field_name(&ident);
-                let value = if is_self {
-                    if let Some(helper) = receiver_helper {
+                let is_trait_receiver = matches!(receiver_type, Type::TraitObject(_));
+                let (ty, value) = if is_typed {
+                    let value = if let Some(helper) = receiver_helper {
                         quote_spanned!(span=> #helper::__as_dyn(&*self))
                     } else if is_trait_receiver {
                         quote_spanned!(span=> &*self)
                     } else {
                         quote_spanned!(span=> &self)
-                    }
+                    };
+                    let ty = if is_trait_receiver {
+                        receiver_type.clone()
+                    } else {
+                        normalizer.normalize_receiver_type((*receiver.ty).clone(), receiver_type)
+                    };
+                    (ty, value)
                 } else {
-                    // Generate a reborrow based on the depth of the refs in the argument type. This
-                    // is required, because we strip the `mut`s from the ref types, to avoid
-                    // lifetime problems caused by lifetime parameter invariance of the mutable
-                    // references.
-                    fn count_refs(t: &Type) -> usize {
-                        match t {
-                            Type::Reference(type_reference) => count_refs(&type_reference.elem) + 1,
-                            _ => 0,
-                        }
-                    }
-                    let n_refs = count_refs(ty);
-                    let refs = iter::repeat_n(quote! {&}, n_refs);
-                    let derefs = iter::repeat_n(quote! {*}, n_refs);
+                    let value = if receiver.reference.is_some() {
+                        quote_spanned!(span=> self)
+                    } else {
+                        quote_spanned!(span=> &self)
+                    };
+                    let value = if let Some(helper) = receiver_helper {
+                        quote_spanned!(span=> #helper::__as_dyn(#value))
+                    } else {
+                        value
+                    };
+                    (receiver_type.clone(), value)
+                };
+                fields.push(EventField {
+                    span,
+                    name: format_ident!("self_", span = span),
+                    ty,
+                    value,
+                    include,
+                    projection,
+                });
+            }
+            FnArg::Typed(argument) => {
+                let Pat::Ident(pattern) = argument.pat.as_ref() else {
+                    return Err(syn::Error::new_spanned(
+                        &argument.pat,
+                        "trace requires identifier argument patterns",
+                    ));
+                };
+                let include = take_include(&mut argument.attrs)?;
+                let span = argument.span();
+                let projection = take_projection(&mut argument.attrs)?;
+                let name = event_field_name(&pattern.ident);
+                let ident = &pattern.ident;
 
-                    quote_spanned!(span=> &#(#refs)*#(#derefs)*#ident)
-                };
-                let ty = if is_trait_receiver {
-                    receiver_type.clone()
-                } else if is_self {
-                    normalizer.normalize_receiver_type(ty.as_ref().clone(), receiver_type)
-                } else {
-                    normalizer.normalize_data_type(ty.as_ref().clone(), data_self_type)?
-                };
+                // Reborrow nested references because event types strip mutability.
+                fn count_refs(ty: &Type) -> usize {
+                    match ty {
+                        Type::Reference(reference) => count_refs(&reference.elem) + 1,
+                        _ => 0,
+                    }
+                }
+                let depth = count_refs(&argument.ty);
+                let refs = iter::repeat_n(quote! {&}, depth);
+                let derefs = iter::repeat_n(quote! {*}, depth);
+                let value = quote_spanned!(span=> &#(#refs)*#(#derefs)*#ident);
+                let ty = normalizer.normalize_data_type((*argument.ty).clone(), data_self_type)?;
                 fields.push(EventField {
                     span,
                     name,
