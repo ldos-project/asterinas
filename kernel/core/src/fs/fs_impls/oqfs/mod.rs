@@ -23,8 +23,8 @@
 //! - `produce` — for an OQueue exported via
 //!   [`ostd::orpc::oqueue::registry::register_producible`]: a per-open handle that lets userspace
 //!   produce CBOR-encoded values into the OQueue (see [`produce`]).
-//! - `metadata.yaml` — a human-readable description of the queue (see [`metadata`]), present on
-//!   every leaf regardless of which attachments it carries.
+//! - `metadata.yaml` — a human-readable description of the queue and its reachable message types
+//!   (see [`metadata`]), present on every leaf regardless of which attachments it carries.
 //!
 //! # Modules
 //!
@@ -281,6 +281,77 @@ mod tests {
             }
         }
         out
+    }
+
+    fn read_metadata(inode: &dyn Inode) -> String {
+        let mut bytes = Vec::new();
+        loop {
+            let mut chunk = [0u8; 128];
+            let mut writer = VmWriter::from(&mut chunk[..]).to_fallible();
+            let count = inode
+                .read_at(bytes.len(), &mut writer, StatusFlags::empty())
+                .unwrap();
+            if count == 0 {
+                break;
+            }
+            bytes.extend_from_slice(&chunk[..count]);
+        }
+        String::from_utf8(bytes).unwrap()
+    }
+
+    /// A value nested in an exported OQueue message.
+    #[derive(Clone, Copy, serde::Serialize, ostd::orpc::oqueue::Projectable)]
+    struct MetadataInner {
+        /// The number carried by this value.
+        number: u32,
+    }
+
+    /// A case carried by the message.
+    #[expect(dead_code)]
+    #[derive(Clone, Copy, serde::Serialize, ostd::orpc::oqueue::Projectable)]
+    enum MetadataChoice {
+        First,
+        Second(u32),
+    }
+
+    /// A message with a generated stream projection.
+    #[derive(ostd::orpc::oqueue::Element, ostd::orpc::oqueue::DefaultProjection)]
+    pub(super) struct MetadataMessage {
+        /// The nested value.
+        inner: MetadataInner,
+        choice: MetadataChoice,
+    }
+
+    #[ktest]
+    fn metadata_contains_reachable_types() {
+        crate::time::clocks::init_for_ktest();
+        let path = Path::new(alloc::vec![
+            PathComponent::Name("oqfstest"),
+            PathComponent::Name("schema")
+        ]);
+        let queue = ostd::orpc::oqueue::OQueueRef::<MetadataMessage>::new(4, path.clone());
+        registry::register_with(&path, &queue.as_any_oqueue());
+
+        let fs = OQueueFs::new();
+        let root = fs.root_inode();
+        let file = root
+            .lookup("oqfstest")
+            .unwrap()
+            .lookup("schema")
+            .unwrap()
+            .lookup(metadata::FILE_NAME)
+            .unwrap();
+        let text = read_metadata(file.as_ref());
+        assert!(text.contains(core::any::type_name::<MetadataMessage>()));
+        assert!(text.contains(core::any::type_name::<MetadataInner>()));
+        assert!(text.contains(core::any::type_name::<MetadataChoice>()));
+        assert!(text.contains("The number carried by this value."));
+        assert!(text.contains("The nested value."));
+        assert!(text.contains("default_projection:"));
+        assert!(text.contains(r#"visibility: "pub(super)""#));
+        assert!(text.contains("source_type_name:"));
+        assert!(text.contains("fields:"));
+        assert!(text.contains("cases:"));
     }
 
     #[ktest]
