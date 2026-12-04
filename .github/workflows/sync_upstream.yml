@@ -2,11 +2,14 @@ name: Sync upstream
 
 # Every night, try to merge asterinas/asterinas main into our main. If the merge
 # is clean (after rewriting Docker image refs) and no upstream asterinas/* image
-# is referenced, push it to a rolling branch and open/update a PR to main.
-# Otherwise, report the conflicts in the run summary and do nothing.
+# is referenced, push it to a rolling branch and open/update a DRAFT PR to main.
+# If the merge conflicts, commit the conflict markers as-is and open a DRAFT PR whose
+# body lists the conflicted files and a command to recreate the 3-way diff locally.
+# If that PR is still open and a human has pushed commits to the sync branch, the
+# workflow does nothing (no merge, no force-push, no new PR) until the PR is closed/merged.
 
 on:
-  push:   # TEMPORARY: test from this branch (always a dry run); remove before merge
+  push:   # TEMPORARY: test from this branch (runs for real); remove before merge
     branches: [aanyas72/sync-upstream-action]
   schedule:
     - cron: '0 7 * * *'   # daily 07:00 UTC (~1-2am US Central)
@@ -31,7 +34,7 @@ env:
   # A PAT or GitHub App token is needed to push merges that touch
   # .github/workflows/* and for the PR to trigger CI. Falls back to GITHUB_TOKEN.
   GH_TOKEN: ${{ secrets.UPSTREAM_SYNC_TOKEN || github.token }}
-  DRY_RUN: ${{ github.event_name == 'push' || inputs.dry_run == true }}
+  DRY_RUN: ${{ inputs.dry_run == true }}
   HAS_SYNC_TOKEN: ${{ secrets.UPSTREAM_SYNC_TOKEN != '' }}
 
 jobs:
@@ -83,12 +86,34 @@ jobs:
             echo
           } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Check for in-progress sync PR
+        id: guard
+        run: |
+          pr=$(gh pr list --head "$SYNC_BRANCH" --base main --state open --json number -q '.[0].number')
+          active=false
+          if [ -n "$pr" ] && git fetch -q origin "$SYNC_BRANCH"; then
+            # First-parent commits on the sync branch not authored by the bot = human work.
+            human=$(git log --first-parent --format='%ae' main..FETCH_HEAD | grep -vxF '41898282+github-actions[bot]@users.noreply.github.com' || true)
+            if [ -n "$human" ]; then
+              active=true
+              {
+                echo "### Upstream sync: skipped"
+                echo "Open PR #$pr has commits from a person on \`$SYNC_BRANCH\`; not touching it. Merge or close the PR to resume nightly syncs."
+              } >> "$GITHUB_STEP_SUMMARY"
+              echo "::notice::Sync PR #$pr is in progress (human commits on $SYNC_BRANCH); skipping."
+            fi
+          fi
+          echo "active=$active" >> "$GITHUB_OUTPUT"
+
       - name: Attempt merge
         id: merge
+        if: steps.guard.outputs.active != 'true'
         run: |
           base=$(git merge-base HEAD upstream/main)
           new=$(git rev-parse upstream/main)
           echo "range=${base:0:9}..${new:0:9}" >> "$GITHUB_OUTPUT"
+          echo "ours=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "theirs=$new" >> "$GITHUB_OUTPUT"
 
           if git merge-base --is-ancestor upstream/main HEAD; then
             echo "status=up-to-date" >> "$GITHUB_OUTPUT"
@@ -103,16 +128,17 @@ jobs:
           markers=$(git diff --cached --name-only -z | xargs -0 -r grep -lE '^(<<<<<<<|>>>>>>>)( |$)' 2>/dev/null || true)
           if [ -n "$unmerged$markers" ]; then
             echo "status=conflict" >> "$GITHUB_OUTPUT"
+            printf '%s\n' $unmerged $markers | sort -u > "$RUNNER_TEMP/conflicts.txt"
             {
               echo "### Upstream sync: conflicts (\`${base:0:9}..${new:0:9}\`)"
               echo "$(git rev-list --count HEAD..upstream/main) upstream commits; merge needs manual resolution."
               echo
               echo "Conflicted files:"
               echo '```'
-              printf '%s\n' $unmerged $markers | sort -u
+              cat "$RUNNER_TEMP/conflicts.txt"
               echo '```'
             } >> "$GITHUB_STEP_SUMMARY"
-            echo "::warning::Upstream merge has conflicts; no PR created."
+            echo "::warning::Upstream merge has conflicts; a draft PR with conflict markers will be created."
           else
             echo "status=clean" >> "$GITHUB_OUTPUT"
           fi
@@ -122,20 +148,65 @@ jobs:
         run: python3 "$RUNNER_TEMP/merge-tool/check_image_refs.py"
 
       - name: Commit merge
-        if: steps.merge.outputs.status == 'clean'
+        if: steps.merge.outputs.status == 'clean' || steps.merge.outputs.status == 'conflict'
         run: |
-          git commit -q -m "Merge upstream commits ${{ steps.merge.outputs.range }}"
+          msg="Merge upstream commits ${{ steps.merge.outputs.range }}"
+          if [ "${{ steps.merge.outputs.status }}" = "conflict" ]; then
+            msg="$msg (with unresolved conflicts)"
+            # Re-apply the image rewrite (idempotent) so nothing is committed un-rewritten,
+            # then record any leftover upstream image refs for the PR body.
+            python3 "$RUNNER_TEMP/merge-tool/resolve_image_conflicts.py" --no-stage > /dev/null
+            python3 "$RUNNER_TEMP/merge-tool/check_image_refs.py" > "$RUNNER_TEMP/image-check.log" 2>&1 \
+              && echo "No leftover upstream image refs." > "$RUNNER_TEMP/image-check.log" || true
+            git add -A   # commits conflict markers as-is
+          fi
+          git commit -q -m "$msg"
           git log --oneline -1
 
       - name: Push and open/update PR
-        if: steps.merge.outputs.status == 'clean' && env.DRY_RUN != 'true'
+        if: (steps.merge.outputs.status == 'clean' || steps.merge.outputs.status == 'conflict') && env.DRY_RUN != 'true'
         run: |
           git push --force origin "HEAD:refs/heads/$SYNC_BRANCH"
 
+          status="${{ steps.merge.outputs.status }}"
+          ours="${{ steps.merge.outputs.ours }}"
+          theirs="${{ steps.merge.outputs.theirs }}"
           {
             echo "Automated nightly merge of [asterinas/asterinas](https://github.com/asterinas/asterinas) \`main\` (\`${{ steps.merge.outputs.range }}\`)."
             echo
-            echo "The merge was conflict-free after rewriting Docker image refs with \`tools/merge-tool/resolve_image_conflicts.py\`, and \`tools/merge-tool/check_image_refs.py\` found no upstream \`asterinas/*\` images."
+            if [ "$status" = "clean" ]; then
+              echo "The merge was conflict-free after rewriting Docker image refs with \`tools/merge-tool/resolve_image_conflicts.py\`, and \`tools/merge-tool/check_image_refs.py\` found no upstream \`asterinas/*\` images."
+            else
+              echo "> [!WARNING]"
+              echo "> **This merge has conflicts.** The conflict markers are committed as-is on this branch (draft PR; CI is expected to fail)."
+              echo
+              echo "Conflicted files:"
+              echo '```'
+              cat "$RUNNER_TEMP/conflicts.txt"
+              echo '```'
+              echo
+              echo "To recreate the 3-way (diff3) conflict locally, with base, ours and theirs shown in each hunk:"
+              echo '```sh'
+              echo "git remote add upstream $UPSTREAM_URL   # if not already added"
+              echo "git fetch origin main $SYNC_BRANCH"
+              echo "git fetch upstream main"
+              echo "git switch -c resolve-upstream-sync $ours"
+              echo "git -c merge.conflictstyle=diff3 merge --no-ff --no-commit $theirs"
+              echo "python3 tools/merge-tool/resolve_image_conflicts.py   # rewrite Docker image refs, as the workflow does"
+              echo '```'
+              echo "<details><summary>Docker image ref check (check_image_refs.py)</summary>"
+              echo
+              echo '```'
+              cat "$RUNNER_TEMP/image-check.log"
+              echo '```'
+              echo "</details>"
+              echo
+              echo "Resolve the markers and \`git commit\` (this completes the merge). Then replace the marker commit on this PR's branch:"
+              echo '```sh'
+              echo "git push --force-with-lease origin HEAD:$SYNC_BRANCH"
+              echo '```'
+              echo "Once a person has pushed to this branch, the nightly sync stops touching it and creates no new PR until this one is merged or closed."
+            fi
             echo
             echo "<details><summary>Upstream commits ($(git rev-list --count HEAD^1..HEAD^2))</summary>"
             echo
@@ -156,11 +227,11 @@ jobs:
           if [ -n "$pr" ]; then
             gh pr edit "$pr" --title "$title" --body-file "$RUNNER_TEMP/pr-body.md"
           else
-            gh pr create --base main --head "$SYNC_BRANCH" --title "$title" --body-file "$RUNNER_TEMP/pr-body.md"
+            gh pr create --draft --base main --head "$SYNC_BRANCH" --title "$title" --body-file "$RUNNER_TEMP/pr-body.md"
           fi
-          echo "### Upstream sync: clean merge pushed to \`$SYNC_BRANCH\` and PR updated" >> "$GITHUB_STEP_SUMMARY"
+          echo "### Upstream sync: $status merge pushed to \`$SYNC_BRANCH\` and PR updated" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Dry-run summary
-        if: steps.merge.outputs.status == 'clean' && env.DRY_RUN == 'true'
+        if: (steps.merge.outputs.status == 'clean' || steps.merge.outputs.status == 'conflict') && env.DRY_RUN == 'true'
         run: |
-          echo "### Upstream sync (dry run): clean merge \`${{ steps.merge.outputs.range }}\`; not pushed" >> "$GITHUB_STEP_SUMMARY"
+          echo "### Upstream sync (dry run): ${{ steps.merge.outputs.status }} merge \`${{ steps.merge.outputs.range }}\`; not pushed" >> "$GITHUB_STEP_SUMMARY"
