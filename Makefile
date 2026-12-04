@@ -167,7 +167,7 @@ CARGO_OSDK_BUILD_ARGS += --kcmd-args="console=$(CONSOLE)"
 ifneq ($(strip $(CMDLINE)),)
 CARGO_OSDK_BUILD_ARGS += $(foreach arg,$(CMDLINE),--kcmd-args="$(arg)")
 endif
-CARGO_OSDK_TEST_ARGS :=
+CARGO_OSDK_TEST_ARGS := --kcmd-args="earlycon"
 # Common arguments for all `cargo clippy` and `cargo osdk clippy` commands.
 CLIPPY_COMMON_ARGS :=
 
