@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 use proc_macro::TokenStream;
 use quote::{quote, quote_spanned};
-use syn1::{Fields, ItemStruct, parse_macro_input, spanned::Spanned};
+use syn::{Fields, ItemStruct, parse_macro_input, spanned::Spanned};
 
 pub(crate) fn tuple_serialize_derive(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as ItemStruct);

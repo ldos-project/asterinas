@@ -2,7 +2,7 @@
 
 use proc_macro::TokenStream;
 use quote::{format_ident, quote};
-use syn1::{GenericParam, Generics, ItemStruct, parse_macro_input};
+use syn::{GenericParam, Generics, ItemStruct, parse_macro_input};
 
 use crate::parsing_utils::generics_to_phantom;
 
