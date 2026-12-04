@@ -4,7 +4,8 @@ use std::iter;
 
 use heck::{ToSnakeCase, ToUpperCamelCase};
 use proc_macro2::{Span, TokenStream};
-use quote::{format_ident, quote, quote_spanned};
+use quote::{ToTokens, format_ident, quote, quote_spanned};
+use serde_json::json;
 use syn::{
     Attribute, Block, FnArg, Ident, ImplItem, Item, ItemImpl, ItemTrait, Lifetime, Pat, Path,
     ReturnType, Signature, Token, TraitItem, Type, TypePath, Visibility,
@@ -12,6 +13,8 @@ use syn::{
     parse::Parse,
     spanned::Spanned,
 };
+
+use crate::metadata;
 
 /// Get an appropriate module name based on a type name.
 fn module_name(type_name: &Ident) -> Ident {
@@ -66,14 +69,14 @@ pub(crate) fn baseline_trace_methods(mut item: Item) -> syn::Result<TokenStream>
     match &mut item {
         Item::Impl(impl_block) => {
             for item in &mut impl_block.items {
-                if let ImplItem::Method(method) = item {
+                if let ImplItem::Fn(method) = item {
                     remove_trace_annotations(&mut method.attrs, &mut method.sig)?;
                 }
             }
         }
         Item::Trait(trait_item) => {
             for item in &mut trait_item.items {
-                if let TraitItem::Method(method) = item {
+                if let TraitItem::Fn(method) = item {
                     remove_trace_annotations(&mut method.attrs, &mut method.sig)?;
                 }
             }
@@ -208,6 +211,7 @@ struct MethodSchema {
     /// Source span of the return type.
     output_span: Span,
     output_projection: Attribute,
+    docs: String,
 }
 
 /// The owner and event namespace of a traced impl.
@@ -356,21 +360,29 @@ pub(crate) fn trace_methods_impl(
 
     let mut event_types = Vec::new();
     for item in &mut impl_block.items {
-        let ImplItem::Method(method) = item else {
+        let ImplItem::Fn(method) = item else {
             continue;
         };
         if !has_trace_attrs(&mut method.attrs)? {
             continue;
         }
 
+        let docs = format!(
+            "Call to method:\n{}\n{}",
+            method.sig.to_token_stream(),
+            metadata::docs(&method.attrs)
+        );
+
         let output_projection = take_projection(&mut method.attrs)?;
-        let schema = instrument_method(
+        let mut schema = instrument_method(
             &mut method.sig,
             &mut method.block,
             &context,
             output_projection,
         )?;
+        schema.docs = docs;
         if generates_types {
+            record_method(&schema, &context)?;
             match method.vis {
                 Visibility::Inherited => {
                     event_types.push(
@@ -385,6 +397,7 @@ pub(crate) fn trace_methods_impl(
                     event_types.push(generate_event_types(
                         &schema,
                         &event_visibility(&method.vis),
+                        &module_name,
                     ));
                 }
             }
@@ -444,15 +457,21 @@ pub(crate) fn trace_methods_trait(
     let mut has_traced_default = false;
 
     for item in &mut trait_item.items {
-        let TraitItem::Method(method) = item else {
+        let TraitItem::Fn(method) = item else {
             continue;
         };
         if !has_trace_attrs(&mut method.attrs)? {
             continue;
         }
 
+        let docs = format!(
+            "Call to method:\n{}\n{}",
+            method.sig.to_token_stream(),
+            metadata::docs(&method.attrs)
+        );
+
         let output_projection = take_projection(&mut method.attrs)?;
-        let schema = if let Some(block) = &mut method.default {
+        let mut schema = if let Some(block) = &mut method.default {
             has_traced_default = true;
             instrument_method(&mut method.sig, block, &context, output_projection)?
         } else {
@@ -464,9 +483,12 @@ pub(crate) fn trace_methods_trait(
                 output_projection,
             )?
         };
+        schema.docs = docs;
+        record_method(&schema, &context)?;
         event_types.push(generate_event_types(
             &schema,
             &event_visibility(&item_visibility),
+            &module_name,
         ));
     }
 
@@ -634,7 +656,25 @@ fn analyze_signature(
         output_type,
         output_span,
         output_projection,
+        docs: String::new(),
     })
+}
+
+fn record_method(schema: &MethodSchema, context: &ExpansionContext) -> syn::Result<()> {
+    let owner = &context.owner_name;
+    let method = &schema.method_name;
+    let module = &context.event_module;
+    for (event, ty) in [("call", &schema.call_type), ("return", &schema.return_type)] {
+        let suffix = format!("{owner}.{method}.{event}");
+        metadata::write("method_oqueue", &suffix, || {
+            Ok(json!({
+                "type": metadata::format_type(&quote!(#module::#ty)),
+                "docs": schema.docs,
+                "visibility": "public",
+            }))
+        })?;
+    }
+    Ok(())
 }
 
 /// Adjust a visibility restriction for the generated child module.
@@ -657,7 +697,11 @@ fn event_visibility(visibility: &Visibility) -> Visibility {
 }
 
 /// Define a method's call and return event types.
-fn generate_event_types(schema: &MethodSchema, visibility: &Visibility) -> TokenStream {
+fn generate_event_types(
+    schema: &MethodSchema,
+    visibility: &Visibility,
+    module_name: &Ident,
+) -> TokenStream {
     let call_fields: Vec<_> = schema
         .fields
         .iter()
@@ -668,12 +712,21 @@ fn generate_event_types(schema: &MethodSchema, visibility: &Visibility) -> Token
         .iter()
         .filter(|field| field.include.return_)
         .collect();
-    let call_definition = event_definition(&schema.call_type, &call_fields, None, visibility);
+    let call_definition = event_definition(
+        &schema.call_type,
+        &call_fields,
+        None,
+        visibility,
+        &schema.docs,
+        module_name,
+    );
     let return_definition = event_definition(
         &schema.return_type,
         &return_fields,
         Some((&schema.output_type, &schema.output_projection)),
         visibility,
+        &schema.docs,
+        module_name,
     );
 
     quote! {
@@ -707,32 +760,52 @@ fn method_fields(
         match argument {
             FnArg::Receiver(receiver) => {
                 let include = take_include(&mut receiver.attrs)?;
-                let projection = if receiver
+                let is_typed = receiver.colon_token.is_some();
+                let has_projection = receiver
                     .attrs
                     .iter()
-                    .any(|attr| attr.path.is_ident("projection"))
-                {
+                    .any(|attr| attr.path().is_ident("projection"));
+                let projection = if has_projection {
                     take_projection(&mut receiver.attrs)?
+                } else if is_typed {
+                    syn::parse_quote!(#[projection(deref, opaque)])
                 } else {
-                    // The receiver field already refers to the object whose identity we want.
+                    // The receiver already refers to the object whose identity we want.
                     syn::parse_quote!(#[projection(opaque)])
                 };
                 let span = receiver.span();
-                let value = if let Some(helper) = receiver_helper {
-                    if receiver.reference.is_some() {
-                        quote_spanned!(span=> #helper::__as_dyn(self))
+                let is_trait_receiver = matches!(receiver_type, Type::TraitObject(_));
+                let (ty, value) = if is_typed {
+                    let value = if let Some(helper) = receiver_helper {
+                        quote_spanned!(span=> #helper::__as_dyn(&*self))
+                    } else if is_trait_receiver {
+                        quote_spanned!(span=> &*self)
                     } else {
-                        quote_spanned!(span=> #helper::__as_dyn(&self))
-                    }
-                } else if receiver.reference.is_some() {
-                    quote_spanned!(span=> self)
+                        quote_spanned!(span=> &self)
+                    };
+                    let ty = if is_trait_receiver {
+                        receiver_type.clone()
+                    } else {
+                        normalizer.normalize_receiver_type((*receiver.ty).clone(), receiver_type)
+                    };
+                    (ty, value)
                 } else {
-                    quote_spanned!(span=> &self)
+                    let value = if receiver.reference.is_some() {
+                        quote_spanned!(span=> self)
+                    } else {
+                        quote_spanned!(span=> &self)
+                    };
+                    let value = if let Some(helper) = receiver_helper {
+                        quote_spanned!(span=> #helper::__as_dyn(#value))
+                    } else {
+                        value
+                    };
+                    (receiver_type.clone(), value)
                 };
                 fields.push(EventField {
                     span,
                     name: format_ident!("self_", span = span),
-                    ty: receiver_type.clone(),
+                    ty,
                     value,
                     include,
                     projection,
@@ -747,53 +820,22 @@ fn method_fields(
                 };
                 let include = take_include(&mut argument.attrs)?;
                 let span = argument.span();
-                let is_self = pattern.ident == "self";
-                let has_projection_attribute = argument
-                    .attrs
-                    .iter()
-                    .any(|attr| attr.path.is_ident("projection"));
-                let projection = if is_self && !has_projection_attribute {
-                    // An explicitly typed `self` gains a borrow in the generated event field.
-                    syn::parse_quote!(#[projection(deref, opaque)])
-                } else {
-                    take_projection(&mut argument.attrs)?
-                };
-                let is_trait_receiver = is_self && matches!(receiver_type, Type::TraitObject(_));
+                let projection = take_projection(&mut argument.attrs)?;
                 let name = event_field_name(&pattern.ident);
-                let value = if is_self {
-                    if let Some(helper) = receiver_helper {
-                        quote_spanned!(span=> #helper::__as_dyn(&*self))
-                    } else if is_trait_receiver {
-                        quote_spanned!(span=> &*self)
-                    } else {
-                        quote_spanned!(span=> &self)
-                    }
-                } else {
-                    let ident = &pattern.ident;
+                let ident = &pattern.ident;
 
-                    // Generate a reborrow based on the depth of the refs in the argument type. This
-                    // is required, because we strip the `mut`s from the ref types, to avoid
-                    // lifetime problems caused by lifetime parameter invariance of the mutable
-                    // references.
-                    fn count_refs(t: &Type) -> usize {
-                        match t {
-                            Type::Reference(type_reference) => count_refs(&type_reference.elem) + 1,
-                            _ => 0,
-                        }
+                // Reborrow nested references because event types strip mutability.
+                fn count_refs(ty: &Type) -> usize {
+                    match ty {
+                        Type::Reference(reference) => count_refs(&reference.elem) + 1,
+                        _ => 0,
                     }
-                    let n_refs = count_refs(&argument.ty);
-                    let refs = iter::repeat_n(quote! {&}, n_refs);
-                    let derefs = iter::repeat_n(quote! {*}, n_refs);
-
-                    quote_spanned!(span=> &#(#refs)*#(#derefs)*#ident)
-                };
-                let ty = if is_trait_receiver {
-                    receiver_type.clone()
-                } else if is_self {
-                    normalizer.normalize_receiver_type(argument.ty.as_ref().clone(), receiver_type)
-                } else {
-                    normalizer.normalize_data_type(argument.ty.as_ref().clone(), data_self_type)?
-                };
+                }
+                let depth = count_refs(&argument.ty);
+                let refs = iter::repeat_n(quote! {&}, depth);
+                let derefs = iter::repeat_n(quote! {*}, depth);
+                let value = quote_spanned!(span=> &#(#refs)*#(#derefs)*#ident);
+                let ty = normalizer.normalize_data_type((*argument.ty).clone(), data_self_type)?;
                 fields.push(EventField {
                     span,
                     name,
@@ -827,7 +869,7 @@ fn event_field_name(argument_name: &Ident) -> Ident {
 fn take_include(attrs: &mut Vec<Attribute>) -> syn::Result<Include> {
     let (mut trace_attrs, other_attrs): (Vec<_>, _) = std::mem::take(attrs)
         .into_iter()
-        .partition(|attr| attr.path.is_ident("trace"));
+        .partition(|attr| attr.path().is_ident("trace"));
     *attrs = other_attrs;
     if trace_attrs.len() > 1 {
         return Err(syn::Error::new_spanned(
@@ -845,7 +887,7 @@ fn take_include(attrs: &mut Vec<Attribute>) -> syn::Result<Include> {
 fn take_projection(attrs: &mut Vec<Attribute>) -> syn::Result<Attribute> {
     let (mut projection_attrs, other_attrs): (Vec<_>, _) = std::mem::take(attrs)
         .into_iter()
-        .partition(|attr| attr.path.is_ident("projection"));
+        .partition(|attr| attr.path().is_ident("projection"));
     *attrs = other_attrs;
     if projection_attrs.len() > 1 {
         return Err(syn::Error::new_spanned(
@@ -871,7 +913,7 @@ fn take_projection(attrs: &mut Vec<Attribute>) -> syn::Result<Attribute> {
 fn has_trace_attrs(attrs: &mut Vec<Attribute>) -> syn::Result<bool> {
     let (mut trace_attrs, other_attrs) = std::mem::take(attrs)
         .into_iter()
-        .partition(|attr| attr.path.is_ident("trace"));
+        .partition(|attr| attr.path().is_ident("trace"));
     *attrs = other_attrs;
     if trace_attrs.len() > 1 {
         return Err(syn::Error::new_spanned(
@@ -880,7 +922,7 @@ fn has_trace_attrs(attrs: &mut Vec<Attribute>) -> syn::Result<bool> {
         ));
     }
     if let Some(attr) = trace_attrs.pop() {
-        if !attr.tokens.is_empty() {
+        if !matches!(attr.meta, syn::Meta::Path(_)) {
             return Err(syn::Error::new_spanned(
                 attr,
                 "`trace` does not take arguments",
@@ -898,7 +940,10 @@ fn event_definition(
     fields: &[&EventField],
     output_type: Option<(&Type, &Attribute)>,
     visibility: &Visibility,
+    docs: &str,
+    module_name: &Ident,
 ) -> TokenStream {
+    let module_name = syn::LitStr::new(&module_name.to_string(), module_name.span());
     let field_definitions = fields.iter().map(|field| {
         let EventField {
             span,
@@ -917,7 +962,9 @@ fn event_definition(
 
     if fields.is_empty() && output_type.is_none() {
         return quote_spanned! { type_name.span() =>
+            #[doc = #docs]
             #[derive(::ostd::orpc::oqueue::Element, ::ostd::orpc::oqueue::DefaultProjection, ::snafu::Serialize)]
+            #[oqueue_metadata(module = #module_name)]
             #visibility struct #type_name;
 
             impl #type_name {
@@ -935,7 +982,9 @@ fn event_definition(
     let output_initializer = output_type.map(|_| quote!(return_value,));
 
     quote_spanned! { type_name.span() =>
+        #[doc = #docs]
         #[derive(::ostd::orpc::oqueue::Element, ::ostd::orpc::oqueue::DefaultProjection)]
+        #[oqueue_metadata(module = #module_name)]
         #visibility struct #type_name<'__trace> {
             #(#field_definitions)*
             #output_field
@@ -1095,6 +1144,21 @@ mod tests {
         ))
         .unwrap();
         expand_impl(parse_quote!(), item)
+    }
+
+    #[test]
+    fn method_docs_reach_generated_event_types() {
+        let item = parse_quote! {
+            trait Socket {
+                /// Binds the socket.
+                #[trace]
+                fn bind(&self, address: SocketAddr);
+            }
+        };
+        let expanded = expand_trait(parse_quote!(), item);
+        assert!(expanded.contains("Binds the socket."));
+        assert!(expanded.contains("Call to method:"));
+        assert!(expanded.contains("oqueue_metadata"));
     }
 
     #[test]

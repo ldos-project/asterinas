@@ -8,7 +8,7 @@ use core::{
     time::Duration,
 };
 
-use orpc_macros::select;
+use ostd_macros::select;
 
 use super::*;
 use crate::{

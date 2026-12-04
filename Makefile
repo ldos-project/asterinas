@@ -438,6 +438,20 @@ endif
 kernel:
 	@cd kernel && RUSTC_WRAPPER=$(abspath tools/rustc-wrapper.sh) cargo osdk build $(CARGO_OSDK_BUILD_ARGS)
 
+# Build with fresh Cargo artifacts so every proc macro writes its metadata records.
+.PHONY: oqueue_metadata
+oqueue_metadata:
+	@mkdir -p target
+	@set -e; \
+		output=$$(mktemp -d "$(CURDIR)/target/oqueue-metadata.XXXXXX"); \
+		OQUEUE_METADATA_DIR="$$output/records" CARGO_TARGET_DIR="$$output/target" \
+		CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 \
+			$(MAKE) --no-print-directory kernel BASELINE_ASTERINAS=0; \
+		python3 tools/oqueue_metadata.py "$$output/records" \
+			--expect-crate ostd --expect-crate aster_core \
+			--output "$$output/combined.yaml" --per-crate-dir "$$output/crates"; \
+		echo "OQueue metadata: $$output/combined.yaml"
+
 .PHONY: kernel_fpu
 kernel_fpu:
 	@if [ "$(TARGET_ARCH)" = "x86_64" ]; then \
