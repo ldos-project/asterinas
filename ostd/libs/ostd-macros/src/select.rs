@@ -4,7 +4,7 @@
 /// TODO(#73): This syntax is probably bad and will be replaced.
 use proc_macro2::{Span, TokenStream};
 use quote::quote;
-use syn1::{
+use syn::{
     Block, Expr, ExprLet, ExprMethodCall, Ident, Token, parse::Parse, punctuated::Punctuated,
     token::Comma,
 };
@@ -36,7 +36,7 @@ impl BlockerClause {
 }
 
 impl Parse for BlockerClause {
-    fn parse(input: syn1::parse::ParseStream) -> syn1::Result<Self> {
+    fn parse(input: syn::parse::ParseStream) -> syn::Result<Self> {
         Ok(BlockerClause {
             if_token: input.parse()?,
             let_binding: input.parse()?,
@@ -51,7 +51,7 @@ pub(crate) struct SelectInput {
 }
 
 impl Parse for SelectInput {
-    fn parse(input: syn1::parse::ParseStream) -> syn1::Result<Self> {
+    fn parse(input: syn::parse::ParseStream) -> syn::Result<Self> {
         Ok(SelectInput {
             clauses: Punctuated::parse_terminated(input)?,
         })

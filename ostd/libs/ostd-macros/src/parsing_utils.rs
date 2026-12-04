@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-use syn1::{Generics, Token, Type, parse_quote, punctuated::Punctuated};
+use syn::{Generics, Token, Type, parse_quote, punctuated::Punctuated};
 
 /// Creates a [`PhantomData`] based on `Self`.
 ///

@@ -680,7 +680,7 @@ pub fn ostd_error(_args: TokenStream, input: TokenStream) -> TokenStream {
 /// assistance does not always work correctly and those tools are worth having for as much code as possible.
 #[proc_macro]
 pub fn select(input: TokenStream) -> TokenStream {
-    let input = syn1::parse_macro_input!(input as select::SelectInput);
+    let input = syn::parse_macro_input!(input as select::SelectInput);
     let output = select::select_macro_impl(input);
     output.into()
 }
@@ -732,26 +732,26 @@ pub fn select(input: TokenStream) -> TokenStream {
 /// the argument type. The `self` argument is automatically projected as an opaque ID.
 #[proc_macro_attribute]
 pub fn trace_methods(attr: TokenStream, input: TokenStream) -> TokenStream {
-    let options = syn1::parse_macro_input!(attr as ImplOptions);
-    let item = syn1::parse_macro_input!(input as syn1::Item);
+    let options = syn::parse_macro_input!(attr as ImplOptions);
+    let item = syn::parse_macro_input!(input as Item);
     let result = match item {
-        syn1::Item::Impl(impl_block) => trace_methods::trace_methods_impl(options, impl_block),
-        syn1::Item::Trait(trait_item) => trace_methods::trace_methods_trait(options, trait_item),
-        item => Err(syn1::Error::new_spanned(
+        Item::Impl(impl_block) => trace_methods::trace_methods_impl(options, impl_block),
+        Item::Trait(trait_item) => trace_methods::trace_methods_trait(options, trait_item),
+        item => Err(syn::Error::new_spanned(
             item,
             "trace_methods must be placed on a trait or impl",
         )),
     };
-    result.unwrap_or_else(syn1::Error::into_compile_error).into()
+    result.unwrap_or_else(syn::Error::into_compile_error).into()
 }
 
 /// Keeps traced methods unchanged in baseline mode, removing their tracing annotations.
 #[proc_macro_attribute]
 pub fn baseline_trace_methods(attr: TokenStream, input: TokenStream) -> TokenStream {
-    let _options = syn1::parse_macro_input!(attr as ImplOptions);
-    let item = syn1::parse_macro_input!(input as syn1::Item);
+    let _options = syn::parse_macro_input!(attr as ImplOptions);
+    let item = syn::parse_macro_input!(input as Item);
     trace_methods::baseline_trace_methods(item)
-        .unwrap_or_else(syn1::Error::into_compile_error)
+        .unwrap_or_else(syn::Error::into_compile_error)
         .into()
 }
 
