@@ -24,7 +24,7 @@ jobs:
         - /usr/share/dotnet:/usr/share/dotnet
     strategy:
       matrix:
-        id: ['lint', 'compile', 'usermode_test', 'ktest']
+        id: ['lint', 'compile', 'usermode_test', 'ktest', 'pytest']
       fail-fast: false
     steps:
       - name: Free disk space

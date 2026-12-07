@@ -36,6 +36,7 @@ jobs:
             baseline_asterinas: true
           - id: 'compile'
           - id: 'usermode_test'
+          - id: 'pytest'
           - id: 'ktest'
           - id: 'ktest'
             baseline_asterinas: true

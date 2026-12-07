@@ -108,6 +108,9 @@ DOCKER_CONTAINER_NAME ?= mariposa-$(shell whoami)
 # Rust cache
 DOCKER_RUST_CACHE_LOCATION ?= $(shell pwd)/.cache
 
+# venv directory for Python virtual environment
+VENV_DIR ?= $(shell pwd)/.venv
+
 # Virtio-fs settings. Set VIRTIOFS=on to attach a virtio-fs device. Set
 # VIRTIOFS_SCRATCH=on to attach a second device (requires VIRTIOFS=on).
 # VIRTIOFS_CACHE accepts auto, always, never, or metadata.
@@ -577,6 +580,38 @@ test:
 		cargo test $(addprefix -p ,$(TEST_PACKAGE_NAMES)); \
 	fi
 
+PYTHON_REQUIREMENTS_DIRS = \
+	kernel/core/comps/mariposa_data_capture/python \
+	kernel/core/comps/raid/python \
+	ldos/policy_explorer \
+	tools/howdone
+
+# Touch file marking a populated .venv; rebuilt when any requirements file changes.
+$(VENV_DIR)/last_updated: \
+	$(addsuffix /requirements.txt,$(PYTHON_REQUIREMENTS_DIRS))
+$(VENV_DIR)/last_updated:
+	python3 -m venv $(VENV_DIR)
+	@ok=1; \
+	for dir in $(PYTHON_REQUIREMENTS_DIRS); do \
+		echo "cd $$dir && $(VENV_DIR)/bin/python -m pip install -r requirements.txt"; \
+		(cd $$dir && $(VENV_DIR)/bin/python -m pip install -r requirements.txt) \
+			|| { echo "Error: failed to install Python requirements in $$dir"; ok=0; }; \
+	done; \
+	[ $$ok -eq 1 ] && touch $(VENV_DIR)/last_updated
+
+.PHONY: venv
+venv: $(VENV_DIR)/last_updated
+
+.PHONY: pytest
+pytest: venv
+pytest: PYTHON_TEST_DIRS = \
+	kernel/core/comps/mariposa_data_capture/python \
+	tools
+pytest:
+	@for dir in $(PYTHON_TEST_DIRS); do \
+		$(VENV_DIR)/bin/python -m pytest $$dir; \
+	done
+
 .PHONY: ktest
 ktest: CONSOLE = ttyS0
 ktest: kernel_fpu initramfs $(CARGO_OSDK)
@@ -721,6 +756,8 @@ clean:
 	@./tools/clean_nix_outputs.sh
 	@echo "Uninstalling OSDK"
 	@rm -f $(CARGO_OSDK)
+	@echo "Cleaning up Python virtual environment"
+	@rm -rf $(VENV_DIR)
 
 .PHONY: clean_nix
 clean_nix:
