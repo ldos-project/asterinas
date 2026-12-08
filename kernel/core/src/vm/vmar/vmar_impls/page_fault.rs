@@ -28,7 +28,8 @@ impl Vmar {
                         vm_space: &self.vm_space,
                         fault_info: *page_fault_info,
                     },
-                    PageFaultMessage
+                    PageFaultMessage,
+                    docs = "Handled page faults"
                 );
             }
             return res;
