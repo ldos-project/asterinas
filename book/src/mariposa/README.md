@@ -85,15 +85,14 @@ rare. Most observation will be done using one of the tracing macros. See
 [Ad-hoc OQueues](#ad-hoc-oqueues) and [Method OQueues](#method-oqueues).
 
 ```rust
-let queue = OQueueRef::new(64, path!(test.oqueue));
 let producer = queue.attach_ref_producer()?;
 let strong_observer = queue.attach_strong_observer(Projection::new(|e| e.x))?;
-let weak_observer = queue.attach_weak_observer(Projection::new(|e| e.y))?;
+let weak_observer = queue.attach_weak_observer(10, Projection::new(|e| e.y))?;
 
-producer.produce(&v);
+producer.produce_ref(&Event { x: 1, y: 2 });
 
-let x = strong_observer.observe();
-let ys = weak_observer.weak_observe_recent(10);
+let x = strong_observer.strong_observe()?;
+let ys = weak_observer.weak_observe_recent(10)?;
 ```
 
 Strong observers and consumers can cause the producer to block if they do not process values fast

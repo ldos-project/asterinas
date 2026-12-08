@@ -26,8 +26,8 @@ use ostd::{
     info,
     orpc::{
         oqueue::{
-            ConsumableOQueue, ConsumableOQueueRef, GenericOQueueRef, LifetimelessElementDescriptor,
-            OQueue as OtherOQueue, OQueueRef, Projection,
+            ConsumableOQueue, ConsumableOQueueRef, LifetimelessElementDescriptor,
+            OQueue as OtherOQueue, OQueueBuilder, OQueueRef, Projection,
         },
         sync::Blocker,
     },
@@ -1322,11 +1322,18 @@ impl OQueueBenchmark {
     }
 
     fn get_ref_oqueue(&self) -> OQueueRef<u64> {
-        GenericOQueueRef::new_anonymous(2 << 20)
+        OQueueBuilder::new()
+            .default_buffer_length(2 << 20)
+            .anonymous()
+            .build()
     }
 
     fn get_consumable_oqueue(&self) -> ConsumableOQueueRef<u64> {
-        ConsumableOQueueRef::new_anonymous(2 << 20)
+        OQueueBuilder::new()
+            .default_buffer_length(2 << 20)
+            .anonymous()
+            .allow_consumers()
+            .build()
     }
 }
 
