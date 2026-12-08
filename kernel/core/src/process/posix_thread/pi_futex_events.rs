@@ -10,6 +10,7 @@
 //! Event delivery never waits for observers. If a strong observer's ring is
 //! full, the event is dropped. The queue is exported at `/oqueues/futex/pi/events`.
 
+use ostd::orpc::oqueue::Projectable;
 use serde::Serialize;
 
 use crate::{
@@ -21,7 +22,7 @@ use crate::{
 };
 
 /// An event on a PI futex.
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Copy, Debug, Serialize, Projectable)]
 pub(crate) struct PiFutexEvent {
     /// The monotonic time of the event, in nanoseconds.
     pub time_ns: u64,
@@ -39,14 +40,14 @@ pub(crate) struct PiFutexEvent {
 }
 
 /// A snapshot of a PI futex owner's identity and scheduling policy.
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Copy, Debug, Serialize, Projectable)]
 pub(crate) struct PiFutexOwner {
     pub tid: Tid,
     pub policy: SchedPolicyView,
 }
 
 /// The details specific to a PI futex event.
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Copy, Debug, Serialize, Projectable)]
 pub(crate) enum PiFutexEventDetails {
     /// `waiter` started to wait for the futex.
     Block {
@@ -69,7 +70,7 @@ pub(crate) enum PiFutexEventDetails {
 }
 
 /// Why a PI futex waiter stopped waiting.
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Copy, Debug, Serialize, Projectable)]
 pub(crate) enum PiWaitOutcome {
     /// The waiter was handed the lock.
     Acquired,

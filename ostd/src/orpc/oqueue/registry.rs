@@ -407,6 +407,7 @@ mod test {
         let handle = lookup_export(&path).expect("exported OQueue should be found");
         assert!(handle.is_alive());
         assert_eq!(handle.type_name(), core::any::type_name::<usize>());
+        assert_eq!(handle.source_type_name(), core::any::type_name::<usize>());
 
         // A strong observer sees every value produced after it attaches.
         let observer = handle.attach_strong_observer().unwrap();
@@ -532,6 +533,8 @@ mod test {
         );
 
         let handle = lookup_export(&path).unwrap();
+        assert_eq!(handle.source_type_name(), core::any::type_name::<Sample>());
+        assert_eq!(handle.type_name(), core::any::type_name::<u64>());
         let observer = handle.attach_strong_observer().unwrap();
         let producer = queue.attach_value_producer().unwrap();
         for value in [100u64, 200, 300] {
