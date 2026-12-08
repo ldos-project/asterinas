@@ -15,7 +15,7 @@ jobs:
       options: -v /dev:/dev --privileged
     strategy:
       matrix:
-        id: ['lint', 'compile']
+        id: ['lint', 'compile', 'pytest']
       fail-fast: false
     steps:
       - uses: actions/checkout@v4

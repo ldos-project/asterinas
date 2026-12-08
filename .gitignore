@@ -72,6 +72,8 @@ distro/etc_nixos/_config_for_test.nix
 
 # Python files
 __pycache__
+.venv/
+.pytest_cache/
 aster-kernel-profile-*.json
 aster-kernel-profile-*.folded
 aster-kernel-profile-*.svg
