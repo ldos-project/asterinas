@@ -47,6 +47,18 @@ jobs:
           fetch-depth: 0
           token: ${{ secrets.UPSTREAM_SYNC_TOKEN || github.token }}
 
+      - name: DEBUG token and repo access (temporary)
+        run: |
+          echo "HAS_SYNC_TOKEN=$HAS_SYNC_TOKEN"
+          echo "--- who the token is"
+          gh api user --jq .login || echo "token cannot read /user"
+          echo "--- permissions on this repo"
+          gh api "repos/$GITHUB_REPOSITORY" --jq .permissions || echo "token cannot see repo"
+          echo "--- token scopes (classic PAT only)"
+          gh api -i user 2>&1 | grep -i '^x-oauth-scopes' || echo "no x-oauth-scopes header (fine-grained token or GITHUB_TOKEN)"
+          echo "--- remotes"
+          git remote -v | sed -E 's#//[^@/]*@#//***@#'
+
       - name: Load merge tools from this workflow's commit
         # Use the scripts that ship with this workflow, even when main doesn't have them yet.
         run: |
@@ -150,6 +162,7 @@ jobs:
       - name: Commit merge
         if: steps.merge.outputs.status == 'clean' || steps.merge.outputs.status == 'conflict'
         run: |
+          set -x   # TEMP debug: echo every command
           msg="Merge upstream commits ${{ steps.merge.outputs.range }}"
           if [ "${{ steps.merge.outputs.status }}" = "conflict" ]; then
             msg="$msg (with unresolved conflicts)"
@@ -165,7 +178,11 @@ jobs:
 
       - name: Push and open/update PR
         if: (steps.merge.outputs.status == 'clean' || steps.merge.outputs.status == 'conflict') && env.DRY_RUN != 'true'
+        env:
+          GIT_TRACE: '1'              # TEMP debug
+          GIT_CURL_VERBOSE: '1'       # TEMP debug (Authorization header is masked by Actions)
         run: |
+          set -x   # TEMP debug: echo every command
           git push --force origin "HEAD:refs/heads/$SYNC_BRANCH"
 
           status="${{ steps.merge.outputs.status }}"
