@@ -34,6 +34,8 @@ env:
   # A PAT or GitHub App token is needed to push merges that touch
   # .github/workflows/* and for the PR to trigger CI. Falls back to GITHUB_TOKEN.
   GH_TOKEN: ${{ secrets.UPSTREAM_SYNC_TOKEN || github.token }}
+  # Pin gh to this repo; otherwise it may pick the `upstream` remote / fork parent as the PR base.
+  GH_REPO: ${{ github.repository }}
   DRY_RUN: ${{ inputs.dry_run == true }}
   HAS_SYNC_TOKEN: ${{ secrets.UPSTREAM_SYNC_TOKEN != '' }}
 
@@ -238,6 +240,10 @@ jobs:
             echo '```'
             echo "</details>"
           } > "$RUNNER_TEMP/pr-body.md"
+
+          # TEMP debug: which repo would gh pick on its own, vs. with GH_REPO pinned?
+          echo "gh default repo (GH_REPO unset): $(env -u GH_REPO gh repo view --json nameWithOwner -q .nameWithOwner 2>&1)"
+          echo "gh repo with GH_REPO=$GH_REPO: $(gh repo view --json nameWithOwner -q .nameWithOwner 2>&1)"
 
           title="Merge upstream commits ${{ steps.merge.outputs.range }}"
           pr=$(gh pr list --head "$SYNC_BRANCH" --base main --state open --json number -q '.[0].number')
