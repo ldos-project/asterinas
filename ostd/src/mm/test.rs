@@ -5,6 +5,7 @@ use alloc::vec;
 use crate::{
     Error,
     io::IoMem,
+    irq,
     mm::{
         CachePolicy, FallibleVmRead, FallibleVmWrite, FrameAllocOptions, PageFlags, PageProperty,
         UFrame, VmSpace,
@@ -17,7 +18,11 @@ use crate::{
 };
 
 mod io {
+<<<<<<< HEAD
     use core::assert_matches;
+=======
+    use ostd_pod::IntoBytes;
+>>>>>>> upstream/main
 
     use super::*;
 
@@ -225,14 +230,14 @@ mod io {
     /// Tests the `read_once` and `write_once` methods in Infallible mode.
     #[ktest]
     fn read_write_once_infallible() {
-        let mut buffer = [0u8; 8];
-        let mut writer_infallible = VmWriter::from(&mut buffer[..]);
+        let mut buffer = 0u64;
+        let mut writer_infallible = VmWriter::from(buffer.as_mut_bytes());
 
         let val: u64 = 0x1122334455667788;
         writer_infallible.write_once(&val).unwrap();
 
         // Reads back the value
-        let mut reader_infallible = VmReader::from(&buffer[..]);
+        let mut reader_infallible = VmReader::from(buffer.as_bytes());
 
         let read_val: u64 = reader_infallible.read_once().unwrap();
         assert_eq!(val, read_val);
@@ -655,14 +660,15 @@ mod vmspace {
     #[ktest]
     fn vmspace_activate() {
         let vmspace = Arc::new(VmSpace::new());
+        let irq_guard = irq::disable_local();
 
         // Activates the VmSpace.
-        vmspace.activate();
+        vmspace.activate(&irq_guard);
         assert_eq!(get_activated_vm_space(), Arc::as_ptr(&vmspace));
 
         // Deactivates the VmSpace.
         let vmspace2 = Arc::new(VmSpace::new());
-        vmspace2.activate();
+        vmspace2.activate(&irq_guard);
         assert_eq!(get_activated_vm_space(), Arc::as_ptr(&vmspace2));
     }
 
@@ -736,7 +742,7 @@ mod vmspace {
         assert!(writer_result.is_err());
 
         // Activates the VmSpace.
-        vmspace.activate();
+        vmspace.activate(&irq::disable_local());
 
         // Attempts to create a reader.
         let reader_result = vmspace.reader(0x4000, 0x1000);

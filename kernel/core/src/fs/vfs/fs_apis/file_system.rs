@@ -32,6 +32,9 @@ pub(crate) trait FileSystem: Any + Sync + Send {
     /// Returns the super block of this file system.
     fn sb(&self) -> SuperBlock;
 
+    /// Returns the maximum component name length supported by this file system.
+    fn max_name_len(&self) -> usize;
+
     /// Returns the flags of this file system.
     fn flags(&self) -> FsFlags {
         // TODO: Currently we do not support any flags for filesystems.
@@ -44,6 +47,13 @@ pub(crate) trait FileSystem: Any + Sync + Send {
         // TODO: Remove the default empty implementation in the future.
         warn!("setting file system flags is not implemented");
         Ok(())
+    }
+
+    /// Returns the filesystem-specific options for display.
+    ///
+    /// Returns `None` if there are no options to report.
+    fn options(&self) -> Option<String> {
+        None
     }
 
     /// Returns the FS event subscriber stats of this file system.

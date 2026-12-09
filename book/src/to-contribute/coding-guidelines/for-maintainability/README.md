@@ -31,7 +31,7 @@ with a one-line gist so a reader (or a review tool) can grasp the guideline befo
 - [`no-magic-number`](naming.md#no-magic-number): Give semantic names to numbers that encode rules, limits, units, masks, or external constants.
 - [`encode-units`](naming.md#encode-units): When the type doesn't carry the unit, put it in the name (`timeout_ns`, `size_pages`).
 - [`bool-names`](naming.md#bool-names): Name booleans as positive assertions (`is_`/`has_`/`can_`/…); avoid negation.
-- [`error-message-format`](naming.md#error-message-format): Lowercase start (unless a proper noun), specific, Linux man-page style for syscall errors.
+- [`error-message-format`](naming.md#error-message-format): Start lowercase (except proper nouns or identifiers), omit the final period, and use specific, Linux man-page-style descriptions for syscall errors.
 
 **[Layout](layout.md)**
 - [`top-down-reading`](layout.md#top-down-reading): Order a file top-down: entry points and core flow first, detail below.
@@ -41,6 +41,7 @@ with a one-line gist so a reader (or a review tool) can grasp the guideline befo
 - [`explain-why`](comments.md#explain-why): Comments explain intent (why), not what the code does; if you must explain "what", rewrite the code.
 - [`design-decisions`](comments.md#design-decisions): Document non-obvious choices, with rationale and alternatives considered.
 - [`cite-sources`](comments.md#cite-sources): Cite the source (POSIX, Linux man page, hardware manual, paper) for spec/algorithm behavior.
+- [`useful-issue-links`](comments.md#useful-issue-links): Include issue numbers or links only when they add useful context; explain why readers should open linked issues.
 
 **[Rust-Specific](rust-specific/)**
 - [Naming](rust-specific/naming.md)
@@ -76,4 +77,7 @@ with a one-line gist so a reader (or a review tool) can grasp the guideline befo
     - [`backtick-identifiers`](rust-specific/comments.md#backtick-identifiers): Wrap identifiers in doc comments in backticks; prefer rustdoc links where possible.
     - [`no-impl-in-docs`](rust-specific/comments.md#no-impl-in-docs): Doc comments describe what an API does and how to use it, not its internal implementation.
 
-No **path-specific** guidelines yet.
+**[Path-Specific](path-specific/)**
+- [`kernel/`](path-specific/kernel.md)
+    - [`use-errno-macro`](path-specific/kernel.md#use-errno-macro): Prefer `errno!` over `Error::new` when constructing kernel errors.
+    - [`track-error-caller`](path-specific/kernel.md#track-error-caller): Add `#[track_caller]` to conversions that construct a kernel `Error`, preserving the conversion call site.

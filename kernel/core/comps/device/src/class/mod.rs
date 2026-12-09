@@ -60,6 +60,15 @@ pub trait Class: Sized + Send + Sync + 'static {
     /// Returns the attributes shared by all devices on this class.
     fn dev_attrs(&self) -> &'static [Attr<ClassDevice<Self>>];
 
+    /// Appends class-specific entries to a device's uevent environment.
+    ///
+    /// Called for automatic and explicit events and for `uevent` reads.
+    fn append_uevent_vars(
+        &self,
+        dev: &ClassDevice<Self>,
+        vars: &mut crate::uevent::UeventVars,
+    ) -> Result<()>;
+
     /// Whether a device of this class placed under a class device still gets its own glue directory.
     const KEEPS_GLUE_DIR: bool = false;
 }
@@ -72,6 +81,7 @@ pub trait Class: Sized + Send + Sync + 'static {
 pub fn register<C: Class>(class: C) -> Result<Arc<ClassHandle<C>>> {
     let dir = Dir::new(SysStr::from(C::NAME));
     registry::get().class_root().attach_child(dir.clone())?;
+
     let handle = Arc::new(ClassHandle {
         class,
         dir,
@@ -187,6 +197,7 @@ impl<C: Class> SubsystemOps for ClassHandle<C> {
             .downcast_ref::<ClassDevice<C>>()
             .expect("a class device reports its own class as its subsystem");
         let dev = dev.this();
+
         let _guard = self.membership.lock();
         self.devices.lock().push(dev.clone());
         for observer in self.observers() {
@@ -200,6 +211,7 @@ impl<C: Class> SubsystemOps for ClassHandle<C> {
             .downcast_ref::<ClassDevice<C>>()
             .expect("a class device reports its own class as its subsystem");
         let dev = dev.this();
+
         let _guard = self.membership.lock();
         // A device whose registration failed before `on_added` was never
         // announced to the observers, so it is not un-announced either.

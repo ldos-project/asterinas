@@ -43,10 +43,10 @@ pub(super) fn do_sys_poll(
             .get_rlimit(ResourceType::RLIMIT_NOFILE)
             .get_cur()
     {
-        return_errno_with_message!(
-            Errno::EINVAL,
+        return Err(errno!(
+            EINVAL,
             "the `nfds` value exceeds the `RLIMIT_NOFILE` value"
-        )
+        ));
     }
 
     let user_space = ctx.user_space();
@@ -96,7 +96,6 @@ pub(super) fn do_poll(
     ctx: &Context,
 ) -> Result<usize> {
     let mut file_table = ctx.thread_local.borrow_file_table_mut();
-    let file_table = file_table.unwrap();
 
     let poll_files = if let Some(file_table_inner) = file_table.get() {
         PollFiles::new_borrowed(poll_fds, file_table_inner)
@@ -116,6 +115,9 @@ pub(super) fn do_poll(
             // We should return zero if the timeout expires
             // before any file descriptors are ready.
             Err(err) if err.error() == Errno::ETIME => return Ok(0),
+            Err(err) if err.error() == Errno::ERESTARTSYS => {
+                return Err(errno!(EINTR, "poll wait was interrupted"));
+            }
             Err(err) => return Err(err),
         };
 

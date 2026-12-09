@@ -166,6 +166,36 @@ impl PosixThread {
         status.set_regs(regs)
     }
 
+    /// Gets a register set prefix of this thread for ptrace.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ESRCH` if this thread is not ptrace-stopped.
+    #[cfg(target_arch = "x86_64")]
+    pub(crate) fn ptrace_get_regset(
+        &self,
+        regset: arch_ptrace::Regset,
+        writer: &mut VmWriter,
+    ) -> Result<()> {
+        let status = self.get_tracee_status()?;
+        status.get_regset(regset, writer)
+    }
+
+    /// Sets a register set prefix of this thread for ptrace.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ESRCH` if this thread is not ptrace-stopped.
+    #[cfg(target_arch = "x86_64")]
+    pub(crate) fn ptrace_set_regset(
+        &self,
+        regset: arch_ptrace::Regset,
+        reader: &mut VmReader,
+    ) -> Result<()> {
+        let status = self.get_tracee_status()?;
+        status.set_regset(regset, reader)
+    }
+
     /// Reads one word in the tracee's USER area.
     ///
     /// # Errors
@@ -247,7 +277,7 @@ impl PosixThread {
     fn get_tracee_status(&self) -> Result<&TraceeStatus> {
         self.tracee_status
             .get()
-            .ok_or_else(|| Error::with_message(Errno::ESRCH, "the thread has never been traced"))
+            .ok_or_else(|| errno!(ESRCH, "the thread has never been traced"))
     }
 }
 
@@ -303,7 +333,7 @@ impl PosixThread {
     pub(crate) fn get_tracee(&self, tid: Tid) -> Result<Arc<Thread>> {
         self.tracees()
             .and_then(|tracees| tracees.lock().get(&tid).cloned())
-            .ok_or_else(|| Error::with_message(Errno::ESRCH, "no such tracee"))
+            .ok_or_else(|| errno!(ESRCH, "no such tracee"))
     }
 
     /// Clears all tracees of this tracer on exit.
@@ -358,7 +388,7 @@ impl TraceeStatus {
     fn set_tracer(&self, tracer: Weak<Thread>) -> Result<()> {
         let mut state = self.state.lock();
         if state.tracer().is_some() {
-            return_errno_with_message!(Errno::EPERM, "the thread is already being traced");
+            return Err(errno!(EPERM, "the thread is already being traced"));
         }
         state.tracer = tracer;
 
@@ -565,7 +595,7 @@ impl TraceeStatus {
         if self.is_ptrace_stopped() {
             Ok(())
         } else {
-            return_errno_with_message!(Errno::ESRCH, "the thread is not ptrace-stopped");
+            Err(errno!(ESRCH, "the thread is not ptrace-stopped"))
         }
     }
 
@@ -629,6 +659,30 @@ impl TraceeStatus {
     }
 
     #[cfg(target_arch = "x86_64")]
+    fn get_regset(&self, regset: arch_ptrace::Regset, writer: &mut VmWriter) -> Result<()> {
+        let state = self.state.lock();
+        self.check_ptrace_stopped(&state)?;
+
+        state
+            .arch_state
+            .as_ref()
+            .unwrap()
+            .get_regset(regset, writer)
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    fn set_regset(&self, regset: arch_ptrace::Regset, reader: &mut VmReader) -> Result<()> {
+        let mut state = self.state.lock();
+        self.check_ptrace_stopped(&state)?;
+
+        state
+            .arch_state
+            .as_mut()
+            .unwrap()
+            .set_regset(regset, reader)
+    }
+
+    #[cfg(target_arch = "x86_64")]
     fn peek_user(&self, offset: usize) -> Result<usize> {
         // Hold the lock first to avoid race conditions.
         let state = self.state.lock();
@@ -652,14 +706,14 @@ impl TraceeStatus {
         let process = process.upgrade().unwrap();
         let vmar_guard = process.lock_vmar();
         let Some(vmar) = vmar_guard.as_ref() else {
-            return_errno_with_message!(Errno::EIO, "the process has exited");
+            return Err(errno!(EIO, "the process has exited"));
         };
 
         let mut value = [0u8; size_of::<usize>()];
         let mut writer = VmWriter::from(value.as_mut_slice()).to_fallible();
         match vmar.read_alien(addr, &mut writer) {
             Ok(bytes) if bytes == value.len() => Ok(usize::from_ne_bytes(value)),
-            _ => return_errno_with_message!(Errno::EIO, "failed to read tracee memory"),
+            _ => Err(errno!(EIO, "failed to read tracee memory")),
         }
     }
 
@@ -671,14 +725,14 @@ impl TraceeStatus {
         let process = process.upgrade().unwrap();
         let vmar_guard = process.lock_vmar();
         let Some(vmar) = vmar_guard.as_ref() else {
-            return_errno_with_message!(Errno::EIO, "the process has exited");
+            return Err(errno!(EIO, "the process has exited"));
         };
 
         let value = value.to_ne_bytes();
         let mut reader = VmReader::from(value.as_slice()).to_fallible();
         match vmar.write_alien(addr, &mut reader) {
             Ok(bytes) if bytes == value.len() => Ok(()),
-            _ => return_errno_with_message!(Errno::EIO, "failed to write tracee memory"),
+            _ => Err(errno!(EIO, "failed to write tracee memory")),
         }
     }
 

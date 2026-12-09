@@ -33,8 +33,7 @@ pub(super) fn sys_accept4(
     ctx: &Context,
 ) -> Result<SyscallReturn> {
     debug!("raw flags = 0x{:x}", flags);
-    let flags = Flags::from_bits(flags)
-        .ok_or_else(|| Error::with_message(Errno::EINVAL, "invalid accept4 flags"))?;
+    let flags = Flags::from_bits(flags).ok_or_else(|| errno!(EINVAL, "invalid accept4 flags"))?;
     debug!(
         "sockfd = {}, sockaddr_ptr = 0x{:x}, addrlen_ptr = 0x{:x}, flags = {:?}",
         sockfd, sockaddr_ptr, addrlen_ptr, flags
@@ -56,15 +55,7 @@ fn do_accept(
 
     let is_nonblocking = flags.contains(Flags::SOCK_NONBLOCK);
 
-    let (connected_socket, socket_addr) = {
-        socket
-            .accept(is_nonblocking)
-            .map_err(|err| match err.error() {
-                // FIXME: `accept` should not be restarted if a timeout has been set on the socket using `setsockopt`.
-                Errno::EINTR => Error::new(Errno::ERESTARTSYS),
-                _ => err,
-            })?
-    };
+    let (connected_socket, socket_addr) = socket.accept(is_nonblocking)?;
 
     let fd_flags = if flags.contains(Flags::SOCK_CLOEXEC) {
         FdFlags::CLOEXEC
@@ -76,9 +67,7 @@ fn do_accept(
         write_socket_addr_to_user(&socket_addr, sockaddr_ptr, addrlen_ptr)?;
     }
 
-    let fd = file_table
-        .unwrap()
-        .lock_and_insert(connected_socket, fd_flags)?;
+    let fd = file_table.lock_and_insert(connected_socket, fd_flags)?;
 
     #[cfg(not(baseline_asterinas))]
     super::oqueue::get_socket_oqueue().produce_ref(&super::oqueue::SocketOQueueMessage {

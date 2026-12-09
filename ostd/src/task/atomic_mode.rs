@@ -34,11 +34,14 @@ use crate::task::preempt::cpu_local::PREEMPT_OUTER_INC_LOCATION;
 
 /// Marks a function as one that might sleep.
 ///
-/// This function will panic if it is executed in atomic mode.
+/// # Panics
+///
+/// This function will panic if it is executed in [atomic mode][`crate::task::atomic_mode`].
 #[track_caller]
 pub fn might_sleep() {
     let preempt_count = super::preempt::cpu_local::get_guard_count();
     let is_local_irq_enabled = crate::arch::irq::is_local_enabled();
+<<<<<<< HEAD
     if (preempt_count != 0 || !is_local_irq_enabled)
         && !crate::IN_BOOTSTRAP_CONTEXT.load(Ordering::Relaxed)
     {
@@ -47,11 +50,32 @@ pub fn might_sleep() {
             .unwrap()
             .take();
         let location = location.map_or("".to_owned(), |l| format!("{}", l));
+=======
+    if preempt_count != 0 || !is_local_irq_enabled {
+>>>>>>> upstream/main
         panic!(
             "This function might break atomic mode: preempt_count = {} (set at {}), is_local_irq_enabled = {}",
             preempt_count, location, is_local_irq_enabled
         );
     }
+}
+
+/// Marks a function as one that might sleep but can also run during bootstrap.
+///
+/// Unlike [`might_sleep`], this function skips the atomic-mode check during
+/// OSTD initialization. The caller must ensure that its operation is valid in
+/// atomic mode during bootstrap.
+///
+/// # Panics
+///
+/// This function will panic if it is executed in atomic mode after bootstrap.
+#[track_caller]
+pub(crate) fn might_sleep_or_in_bootstrap() {
+    if crate::IN_BOOTSTRAP_CONTEXT.load(Ordering::Relaxed) {
+        return;
+    }
+
+    might_sleep();
 }
 
 /// A marker trait for guard types that enforce the atomic mode.

@@ -19,6 +19,7 @@ fi
 
 ./execve/execve
 ./execve/execve_comm
+./execve/execve_dir
 ./execve/execve_err
 ./execve/execve_memfd
 ./execve/execve_mt_parent
@@ -54,8 +55,10 @@ fi
 if [ "$(uname -m)" = "x86_64" ]; then
     ./ptrace/debugger
     ./ptrace/read_write_regs
+    ./ptrace/regset
 fi
 
+./sched/ioprio_permission
 ./sched/sched_attr_getset
 ./sched/sched_inherit
 ./sched/sched_param_getset
@@ -68,6 +71,7 @@ fi
 ./signal/rt_sigpending
 ./signal/signal_fd
 ./signal/signal_test2
+./signal/syscall_restart
 
 if [ "$(uname -m)" = "x86_64" ]; then
     ./signal/fault_signals

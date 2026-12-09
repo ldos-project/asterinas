@@ -26,16 +26,16 @@ use crate::{
 /// On top of `WaitTimeout`, this `Pause` trait provides the `pause`-family methods,
 /// which are similar to the `wait`-family methods except that the methods also return
 /// when the waiting thread is interrupted by a POSIX signal.
-/// When this happens, the `pause`-family methods return `Err(EINTR)`.
+/// When this happens, the `pause`-family methods return `Err(ERESTARTSYS)`.
 pub(crate) trait Pause: WaitTimeout {
     /// Pauses until the condition is met or a signal interrupts.
     ///
     /// # Errors
     ///
-    /// This method will return an error with [`EINTR`] if a signal is received before the
+    /// This method will return an error with [`ERESTARTSYS`] if a signal is received before the
     /// condition is met.
     ///
-    /// [`EINTR`]: crate::error::Errno::EINTR
+    /// [`ERESTARTSYS`]: crate::error::Errno::ERESTARTSYS
     #[track_caller]
     fn pause_until<F, R>(&self, cond: F) -> Result<R>
     where
@@ -53,10 +53,10 @@ pub(crate) trait Pause: WaitTimeout {
     ///
     /// # Errors
     ///
-    /// This method will return an error with [`EINTR`] if a signal is received before the
+    /// This method will return an error with [`ERESTARTSYS`] if a signal is received before the
     /// condition is met.
     ///
-    /// [`EINTR`]: crate::error::Errno::EINTR
+    /// [`ERESTARTSYS`]: crate::error::Errno::ERESTARTSYS
     #[track_caller]
     fn pause_until_by<F, R>(&self, cond: F, reason: PauseReason) -> Result<R>
     where
@@ -70,11 +70,11 @@ pub(crate) trait Pause: WaitTimeout {
     /// # Errors
     ///
     /// Before the condition is met, this method will return an error with
-    ///  - [`EINTR`] if a signal is received;
+    ///  - [`ERESTARTSYS`] if a signal is received;
     ///  - [`ETIME`] if the timeout is reached.
     ///
     /// [`ETIME`]: crate::error::Errno::ETIME
-    /// [`EINTR`]: crate::error::Errno::EINTR
+    /// [`ERESTARTSYS`]: crate::error::Errno::ERESTARTSYS
     #[track_caller]
     fn pause_until_or_timeout<'a, F, T, R>(&self, mut cond: F, timeout: T) -> Result<R>
     where
@@ -95,11 +95,11 @@ pub(crate) trait Pause: WaitTimeout {
     /// # Errors
     ///
     /// Before the condition is met, this method will return an error with
-    ///  - [`EINTR`] if a signal is received;
+    ///  - [`ERESTARTSYS`] if a signal is received;
     ///  - [`ETIME`] if the timeout is reached.
     ///
     /// [`ETIME`]: crate::error::Errno::ETIME
-    /// [`EINTR`]: crate::error::Errno::EINTR
+    /// [`ERESTARTSYS`]: crate::error::Errno::ERESTARTSYS
     #[doc(hidden)]
     #[track_caller]
     fn pause_until_or_timeout_impl<F, R>(
@@ -116,11 +116,11 @@ pub(crate) trait Pause: WaitTimeout {
     /// # Errors
     ///
     /// This method will return an error with
-    ///  - [`EINTR`] if a signal is received;
+    ///  - [`ERESTARTSYS`] if a signal is received;
     ///  - [`ETIME`] if the timeout is reached.
     ///
     /// [`ETIME`]: crate::error::Errno::ETIME
-    /// [`EINTR`]: crate::error::Errno::EINTR
+    /// [`ERESTARTSYS`]: crate::error::Errno::ERESTARTSYS
     #[track_caller]
     fn pause_timeout(&self, timeout: &TimeoutExt<'_>) -> Result<()>;
 }
@@ -153,10 +153,10 @@ impl Pause for Waiter {
             };
 
             if has_pending {
-                return_errno_with_message!(
-                    Errno::EINTR,
+                return Err(errno!(
+                    ERESTARTSYS,
                     "the current thread is interrupted by a signal"
-                );
+                ));
             }
             Ok(())
         };
@@ -186,10 +186,10 @@ impl Pause for Waiter {
             // Check `has_pending` after `set_signalled_waker` to avoid race conditions.
             if posix_thread.has_pending() {
                 posix_thread.clear_signalled_waker();
-                return_errno_with_message!(
-                    Errno::EINTR,
+                return Err(errno!(
+                    ERESTARTSYS,
                     "the current thread is interrupted by a signal"
-                );
+                ));
             }
 
             self.wait();
@@ -202,7 +202,7 @@ impl Pause for Waiter {
         if let Some(timer) = timer {
             let mut timer_guard = timer.lock();
             if timer_guard.remain().is_zero() {
-                return_errno_with_message!(Errno::ETIME, "the time limit is reached");
+                return Err(errno!(ETIME, "the time limit is reached"));
             }
             // If the timeout is not expired, cancel the timer manually.
             timer_guard.cancel();
@@ -212,10 +212,10 @@ impl Pause for Waiter {
             .as_ref()
             .is_some_and(|posix_thread| posix_thread.has_pending())
         {
-            return_errno_with_message!(
-                Errno::EINTR,
+            return Err(errno!(
+                ERESTARTSYS,
                 "the current thread is interrupted by a signal"
-            );
+            ));
         }
 
         Ok(())

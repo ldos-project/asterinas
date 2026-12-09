@@ -50,8 +50,7 @@ pub(super) fn sys_execveat(
     user_context: &mut UserContext,
 ) -> Result<SyscallReturn> {
     let (executable, thread_name) = {
-        let flags = OpenFlags::from_bits(flags)
-            .ok_or_else(|| Error::with_message(Errno::EINVAL, "invalid flags"))?;
+        let flags = OpenFlags::from_bits(flags).ok_or_else(|| errno!(EINVAL, "invalid flags"))?;
         lookup_and_open_executable_file(dfd, filename_ptr, flags, ctx)?
     };
 
@@ -108,7 +107,7 @@ fn lookup_and_open_executable_file(
         // racy, but only for diagnostic purposes. This matches Linux.
         let is_cloexec = if let Ok(fd) = FileDesc::try_from(dfd) {
             let file_table = ctx.thread_local.borrow_file_table();
-            let file_table_locked = file_table.unwrap().read();
+            let file_table_locked = file_table.read();
             file_table_locked
                 .get_entry(fd)
                 .is_ok_and(|entry| entry.flags().contains(FdFlags::CLOEXEC))

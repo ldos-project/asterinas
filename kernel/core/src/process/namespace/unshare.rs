@@ -17,9 +17,7 @@ pub(crate) trait ContextUnshareAdminApi {
 impl ContextUnshareAdminApi for Context<'_> {
     fn unshare_files(&self) {
         let mut pthread_file_table = self.posix_thread.file_table().lock();
-
-        let mut thread_local_file_table_ref = self.thread_local.borrow_file_table_mut();
-        let thread_local_file_table = thread_local_file_table_ref.unwrap();
+        let mut thread_local_file_table = self.thread_local.borrow_file_table_mut();
 
         let new_file_table = FileTable::fork_from(&thread_local_file_table.read());
 
@@ -41,18 +39,16 @@ impl ContextUnshareAdminApi for Context<'_> {
 
     fn unshare_namespaces(&self, flags: CloneFlags) -> Result<()> {
         if flags.contains(CloneFlags::CLONE_NEWUSER) {
-            return_errno_with_message!(
-                Errno::EINVAL,
+            return Err(errno!(
+                EINVAL,
                 "cloning a new user namespace is not supported"
-            );
+            ));
         }
 
         let user_ns_ref = self.thread_local.borrow_user_ns();
 
         let mut pthread_ns_proxy = self.posix_thread.ns_proxy().lock();
-
-        let mut thread_local_ns_proxy_ref = self.thread_local.borrow_ns_proxy_mut();
-        let thread_local_ns_proxy = thread_local_ns_proxy_ref.unwrap();
+        let mut thread_local_ns_proxy = self.thread_local.borrow_ns_proxy_mut();
 
         let new_ns_proxy = thread_local_ns_proxy.new_clone(
             &user_ns_ref,

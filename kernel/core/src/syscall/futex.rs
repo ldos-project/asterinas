@@ -49,7 +49,7 @@ pub(super) fn sys_futex(
         if has_clock_flag && futex_op == FutexOp::FUTEX_WAIT {
             // Reference:
             // <https://github.com/torvalds/linux/commit/4fbf5d6837bf81fd7a27d771358f4ee6c4f243f8>
-            return_errno_with_message!(Errno::ENOSYS, "FUTEX_WAIT cannot use CLOCK_REALTIME");
+            return Err(errno!(ENOSYS, "FUTEX_WAIT cannot use CLOCK_REALTIME"));
         }
         // FUTEX_LOCK_PI always measures its absolute timeout against CLOCK_REALTIME.
         let is_real_time = has_clock_flag || futex_op == FutexOp::FUTEX_LOCK_PI;
@@ -106,10 +106,20 @@ pub(super) fn sys_futex(
             futex_wake_bitset(futex_addr as _, max_count, bitset as _, visibility)
         }
         FutexOp::FUTEX_REQUEUE => {
+<<<<<<< HEAD
             let max_nwakes = futex_val_to_max_count(futex_val);
             // `utime_addr` is used as the maximum number of requeues in this case.
             // When `utime_addr` is 0 or negative, it means no requeues.
             let max_nrequeues = (utime_addr as i32).max(0) as usize;
+=======
+            let (Ok(max_nwakes), Ok(max_nrequeues)) = (
+                usize::try_from(futex_val as i32),
+                usize::try_from(utime_addr as i32),
+            ) else {
+                return Err(errno!(EINVAL, "the count of waiters is negative"));
+            };
+            // Unlike `FUTEX_WAKE`, `FUTEX_REQUEUE` wakes no waiters if `max_nwakes` is 0.
+>>>>>>> upstream/main
             futex_requeue(
                 futex_addr as _,
                 max_nwakes,
@@ -150,12 +160,11 @@ pub(super) fn sys_futex(
         FutexOp::FUTEX_UNLOCK_PI => futex_unlock_pi(futex_addr as _, ctx, visibility).map(|_| 0),
         _ => {
             warn!("futex op = {:?}", futex_op);
-            return_errno_with_message!(Errno::ENOSYS, "unsupported futex op");
+            return Err(errno!(ENOSYS, "unsupported futex op"));
         }
     }
     .map_err(|err| match err.error() {
-        Errno::ETIME => Error::new(Errno::ETIMEDOUT),
-        Errno::EINTR => Error::new(Errno::ERESTARTSYS),
+        Errno::ETIME => errno!(ETIMEDOUT),
         _ => err,
     })?;
 

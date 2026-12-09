@@ -51,7 +51,13 @@ jobs:
         with:
           auto_test: 'general'
           runs_on: 'ubuntu-latest'
+<<<<<<< HEAD
           baseline_asterinas: ${{ matrix.baseline_asterinas || false }}
+=======
+          restore_osdk_from_cache: ${{ matrix.id != 'usermode_test' }}
+          restore_kernel_from_cache: ${{ matrix.id == 'compile' }}
+          save_builds_to_cache: ${{ matrix.id == 'compile' }}
+>>>>>>> upstream/main
 
   osdk-test:
     runs-on: ubuntu-latest
@@ -103,7 +109,13 @@ jobs:
           auto_test: 'boot'
           smp: ${{ matrix.smp }}
           boot_protocol: ${{ matrix.boot_protocol }}
+<<<<<<< HEAD
           # rootfs_boot: ${{ matrix.rootfs_boot }}
+=======
+          rootfs_boot: ${{ matrix.rootfs_boot }}
+          restore_osdk_from_cache: true
+          restore_kernel_from_cache: true
+>>>>>>> upstream/main
 
   regression-test:
     runs-on: ubuntu-latest
@@ -135,6 +147,9 @@ jobs:
           release: ${{ !contains(matrix.release, 'false') }}
           smp: ${{ matrix.smp }}
           boot_protocol: ${{ matrix.boot_protocol || 'linux-efi-handover64' }}
+          restore_osdk_from_cache: true
+          restore_kernel_from_cache: true
+          save_builds_to_cache: ${{ matrix.variant == 'multiboot2-smp4' }}
 
   sched-test:
     runs-on: ubuntu-latest
@@ -207,7 +222,10 @@ jobs:
           conformance_test_workdir: ${{ matrix.conformance_test_workdir }}
           conformance_test_extra_blocklists: ${{ matrix.conformance_test_extra_blocklists }}
           boot_protocol: ${{ matrix.boot_protocol || 'linux-efi-handover64' }}
+          restore_osdk_from_cache: true
+          restore_kernel_from_cache: true
 
+<<<<<<< HEAD
   # cross-compile-test:
   #   timeout-minutes: 30
   #   strategy:
@@ -300,3 +318,102 @@ jobs:
   #         conformance_test_suite: 'pjdfstest'
   #         release: true
   #         pjdfstest_fs_type: ${{ matrix.fs_type }}
+=======
+  cross-compile-test:
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: arm-cross-boot
+            runs_on: ubuntu-24.04-arm
+            image: ldosproject/asterinas:0.19.0-ldos-20261202
+            auto_test: boot
+            enable_kvm: false
+    runs-on: ${{ matrix.runs_on }}
+    container:
+      image: ${{ matrix.image }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run cross-compile tests (${{ matrix.name }})
+        uses: ./.github/actions/test
+        with:
+          auto_test: ${{ matrix.auto_test }}
+          enable_kvm: ${{ matrix.enable_kvm }}
+          restore_osdk_from_cache: true
+
+  xfstests:
+    name: xfstests (${{ matrix.fs_type }})
+    runs-on: ubuntu-latest
+    container:
+      image: ldosproject/asterinas:0.19.0-ldos-20261202
+      options: -v /dev:/dev --privileged
+      volumes:
+        - /usr/lib/google-cloud-sdk:/usr/lib/google-cloud-sdk
+        - /usr/local/lib/android:/usr/local/lib/android
+        - /usr/share/dotnet:/usr/share/dotnet
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - fs_type: 'ext2'
+            runlist: 'short.list'
+            disk_size: '2G'
+          - fs_type: 'overlay'
+            runlist: 'short.list'
+            disk_size: '6G'
+          - fs_type: 'tmpfs'
+            runlist: 'short.list'
+            disk_size: ''
+          - fs_type: 'virtiofs'
+            runlist: 'short.list'
+            disk_size: ''
+    steps:
+      - name: Free disk space
+        run: rm -rf /usr/lib/google-cloud-sdk/* /usr/local/lib/android/* /usr/share/dotnet/*
+      - uses: actions/checkout@v4
+      - name: Run xfstests (${{ matrix.fs_type }})
+        uses: ./.github/actions/test
+        with:
+          auto_test: 'conformance'
+          conformance_test_suite: 'xfstests'
+          release: true
+          mem: '12G'
+          xfstests_fs_type: ${{ matrix.fs_type }}
+          xfstests_runlist: ${{ matrix.runlist }}
+          xfstests_disk_size: ${{ matrix.disk_size }}
+          restore_osdk_from_cache: true
+          restore_kernel_from_cache: true
+
+  pjdfstest:
+    name: pjdfstest (${{ matrix.fs_type }})
+    runs-on: ubuntu-latest
+    container:
+      image: ldosproject/asterinas:0.19.0-ldos-20261202
+      options: -v /dev:/dev --privileged
+      volumes:
+        - /usr/lib/google-cloud-sdk:/usr/lib/google-cloud-sdk
+        - /usr/local/lib/android:/usr/local/lib/android
+        - /usr/share/dotnet:/usr/share/dotnet
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - fs_type: 'ext2'
+          - fs_type: 'ramfs'
+    steps:
+      - name: Free disk space
+        run: rm -rf /usr/lib/google-cloud-sdk/* /usr/local/lib/android/* /usr/share/dotnet/*
+      - uses: actions/checkout@v4
+      - name: Run pjdfstest (${{ matrix.fs_type }})
+        uses: ./.github/actions/test
+        with:
+          auto_test: 'conformance'
+          conformance_test_suite: 'pjdfstest'
+          release: true
+          pjdfstest_fs_type: ${{ matrix.fs_type }}
+          restore_osdk_from_cache: true
+          restore_kernel_from_cache: true
+>>>>>>> upstream/main
