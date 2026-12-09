@@ -2,10 +2,16 @@
 
 use alloc::{sync::Arc, vec::Vec};
 
+<<<<<<< HEAD
 use aster_pci::{
     PciDeviceId,
     bus::{PciDevice, PciDriver},
     common_device::PciCommonDevice,
+=======
+use aster_device::{
+    bus::Driver,
+    common::{Attr, Result},
+>>>>>>> upstream/main
 };
 use ostd::{bus::BusProbeError, sync::SpinLock};
 
@@ -61,8 +67,16 @@ impl PciDriver for NvmePciDriver {
             return Err((BusProbeError::DeviceNotMatch, device));
         }
 
+<<<<<<< HEAD
         let device_id = *device.device_id();
         let transport = NvmePciTransport::new(device)?;
+=======
+    fn on_probe(&self, device: &Arc<PciDevice>) -> Result<()> {
+        let transport = NvmePciTransport::new(device.clone())?;
+        super::push_device_transport(transport);
+        Ok(())
+    }
+>>>>>>> upstream/main
 
         self.devices.lock().push(transport);
 

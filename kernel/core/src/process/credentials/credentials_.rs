@@ -84,16 +84,46 @@ pub(super) struct Credentials_ {
 /// Credentials computed for a pending `execve()`.
 #[derive(Clone, Copy, Debug)]
 pub(in crate::process) struct ExecCred {
-    setuid: Option<Uid>,
-    setgid: Option<Gid>,
+    ruid: Uid,
+    new_euid: Uid,
+    rgid: Gid,
+    new_egid: Gid,
+    /// Used to set `AT_SECURE`.
+    secure_exec: bool,
+    /// Whether `execve` honors the executable's setuid or setgid bit.
+    ///
+    /// A `nosuid` mount or `no_new_privs` suppresses both bits.
+    /// `execve` also ignores the setgid bit if the group execute bit is clear.
+    /// Honoring either bit sets this flag even if the corresponding effective ID stays the same.
+    honors_setid: bool,
     permitted: CapSet,
     effective: CapSet,
     ambient: CapSet,
 }
 
 impl ExecCred {
-    pub(in crate::process) const fn will_change_ids(&self) -> bool {
-        self.setuid.is_some() || self.setgid.is_some()
+    pub(in crate::process) const fn ruid(&self) -> Uid {
+        self.ruid
+    }
+
+    pub(in crate::process) const fn new_euid(&self) -> Uid {
+        self.new_euid
+    }
+
+    pub(in crate::process) const fn rgid(&self) -> Gid {
+        self.rgid
+    }
+
+    pub(in crate::process) const fn new_egid(&self) -> Gid {
+        self.new_egid
+    }
+
+    pub(in crate::process) const fn secure_exec(&self) -> bool {
+        self.secure_exec
+    }
+
+    pub(in crate::process) const fn honors_setid(&self) -> bool {
+        self.honors_setid
     }
 }
 
@@ -201,14 +231,6 @@ impl Credentials_ {
         Ok(old_fsuid)
     }
 
-    fn set_euid(&self, euid: Uid) {
-        self.set_resuid_unchecked(None, Some(euid), None);
-    }
-
-    fn set_suid(&self, suid: Uid) {
-        self.set_resuid_unchecked(None, None, Some(suid));
-    }
-
     // For `setreuid`, the real UID can *NOT* be set to the old saved-set user ID,
     // For `setresuid`, the real UID can be set to the old saved-set user ID.
     fn check_uid_perm(
@@ -227,10 +249,10 @@ impl Credentials_ {
             && *ruid != self.euid()
             && (!ruid_may_be_old_suid || *ruid != self.suid())
         {
-            return_errno_with_message!(
-                Errno::EPERM,
+            return Err(errno!(
+                EPERM,
                 "the new real UID is not one of the associated UIDs"
-            );
+            ));
         }
 
         if let Some(euid) = euid
@@ -238,10 +260,10 @@ impl Credentials_ {
             && *euid != self.euid()
             && *euid != self.suid()
         {
-            return_errno_with_message!(
-                Errno::EPERM,
+            return Err(errno!(
+                EPERM,
                 "the new effective UID is not one of the associated UIDs"
-            )
+            ));
         }
 
         if let Some(suid) = suid
@@ -249,10 +271,10 @@ impl Credentials_ {
             && *suid != self.euid()
             && *suid != self.suid()
         {
-            return_errno_with_message!(
-                Errno::EPERM,
+            return Err(errno!(
+                EPERM,
                 "the new saved-set UID is not one of the associated UIDs"
-            )
+            ));
         }
 
         Ok(())
@@ -416,14 +438,6 @@ impl Credentials_ {
         Ok(old_fsgid)
     }
 
-    fn set_egid(&self, egid: Gid) {
-        self.set_resgid_unchecked(None, Some(egid), None);
-    }
-
-    fn set_sgid(&self, sgid: Gid) {
-        self.set_resgid_unchecked(None, None, Some(sgid));
-    }
-
     // For `setregid`, the real GID can *NOT* be set to the old saved-set GID,
     // For `setresgid`, the real GID can be set to the old saved-set GID.
     fn check_gid_perm(
@@ -442,10 +456,10 @@ impl Credentials_ {
             && *rgid != self.egid()
             && (!rgid_may_be_old_sgid || *rgid != self.sgid())
         {
-            return_errno_with_message!(
-                Errno::EPERM,
+            return Err(errno!(
+                EPERM,
                 "the new real GID is not one of the associated GIDs"
-            );
+            ));
         }
 
         if let Some(egid) = egid
@@ -453,10 +467,10 @@ impl Credentials_ {
             && *egid != self.egid()
             && *egid != self.sgid()
         {
-            return_errno_with_message!(
-                Errno::EPERM,
+            return Err(errno!(
+                EPERM,
                 "the new effective GID is not one of the associated GIDs"
-            )
+            ));
         }
 
         if let Some(sgid) = sgid
@@ -464,10 +478,10 @@ impl Credentials_ {
             && *sgid != self.egid()
             && *sgid != self.sgid()
         {
-            return_errno_with_message!(
-                Errno::EPERM,
+            return Err(errno!(
+                EPERM,
                 "the new saved-set GID is not one of the associated GIDs"
-            )
+            ));
         }
 
         Ok(())
@@ -548,19 +562,19 @@ impl Credentials_ {
 
     pub(super) fn raise_ambient_capability(&self, capability: CapSet) -> Result<()> {
         if self.securebits().no_cap_ambient_raise() {
-            return_errno_with_message!(
-                Errno::EPERM,
+            return Err(errno!(
+                EPERM,
                 "raising ambient capabilities is forbidden by secure bits"
-            );
+            ));
         }
 
         if !self.permitted_capset().contains(capability)
             || !self.inheritable_capset().contains(capability)
         {
-            return_errno_with_message!(
-                Errno::EPERM,
+            return Err(errno!(
+                EPERM,
                 "an ambient capability must be both permitted and inheritable"
-            );
+            ));
         }
 
         self.ambient_capset
@@ -586,10 +600,10 @@ impl Credentials_ {
 
     pub(super) fn drop_bounding_capability(&self, capability: CapSet) -> Result<()> {
         if !self.effective_capset().contains(CapSet::SETPCAP) {
-            return_errno_with_message!(
-                Errno::EPERM,
+            return Err(errno!(
+                EPERM,
                 "only threads with CAP_SETPCAP can drop capabilities from the bounding set"
-            );
+            ));
         }
 
         let new_bounding_capset = self.bounding_capset() - capability;
@@ -620,10 +634,10 @@ impl Credentials_ {
 
     pub(super) fn set_securebits(&self, securebits: SecureBits) -> Result<()> {
         if !self.effective_capset().contains(CapSet::SETPCAP) {
-            return_errno_with_message!(
-                Errno::EPERM,
+            return Err(errno!(
+                EPERM,
                 "only threads with CAP_SETPCAP can change secure bits"
-            );
+            ));
         }
 
         self.securebits.try_store(securebits, Ordering::Relaxed)
@@ -655,12 +669,26 @@ impl Credentials_ {
 
         let new_euid = setuid.unwrap_or_else(|| self.euid());
         let new_egid = setgid.unwrap_or_else(|| self.egid());
-        let (permitted, effective, ambient) =
-            self.calculate_capsets_for_exec(file_capabilities, no_new_privs, new_euid, new_egid)?;
+        let id_changed = new_euid != self.euid()
+            || (new_egid != self.fsgid() && !self.groups().contains(&new_egid));
+        let (permitted, effective, ambient, file_effective) =
+            self.calculate_capsets_for_exec(file_capabilities, no_new_privs, new_euid, id_changed)?;
+
+        let ruid = self.ruid();
+        let rgid = self.rgid();
+        // Reference: <https://elixir.bootlin.com/linux/v7.1/source/security/commoncap.c#L1000>.
+        let secure_exec = id_changed
+            || new_euid != ruid
+            || new_egid != rgid
+            || (!ruid.is_root() && (file_effective || !ambient.contains(permitted)));
 
         Ok(ExecCred {
-            setuid,
-            setgid,
+            ruid,
+            new_euid,
+            rgid,
+            new_egid,
+            secure_exec,
+            honors_setid: setuid.is_some() || setgid.is_some(),
             permitted,
             effective,
             ambient,
@@ -669,15 +697,8 @@ impl Credentials_ {
 
     /// Applies previously computed credentials for `execve()`.
     pub(super) fn apply_exec_cred(&self, exec_cred: ExecCred) -> Result<()> {
-        if let Some(setuid) = exec_cred.setuid {
-            self.set_euid(setuid);
-        }
-        self.set_suid(self.euid());
-
-        if let Some(setgid) = exec_cred.setgid {
-            self.set_egid(setgid);
-        }
-        self.set_sgid(self.egid());
+        self.set_resuid_unchecked(None, Some(exec_cred.new_euid), Some(exec_cred.new_euid));
+        self.set_resgid_unchecked(None, Some(exec_cred.new_egid), Some(exec_cred.new_egid));
 
         self.set_permitted_capset(exec_cred.permitted);
         self.set_effective_capset(exec_cred.effective);
@@ -693,21 +714,17 @@ impl Credentials_ {
         file_capabilities: Option<FileCapabilities>,
         no_new_privs: bool,
         new_euid: Uid,
-        new_egid: Gid,
-    ) -> Result<(CapSet, CapSet, CapSet)> {
+        id_changed: bool,
+    ) -> Result<(CapSet, CapSet, CapSet, bool)> {
         // Reference: The "Transformation of capabilities during execve()" section and
         // the "Capabilities and execution of programs by root" section in
         // <https://man7.org/linux/man-pages/man7/capabilities.7.html>.
         let has_file_capabilities = file_capabilities.is_some();
 
-        let new_ambient = {
-            let id_changed = new_euid != self.euid()
-                || (new_egid != self.fsgid() && !self.groups().contains(&new_egid));
-            if has_file_capabilities || id_changed {
-                CapSet::empty()
-            } else {
-                self.ambient_capset()
-            }
+        let new_ambient = if has_file_capabilities || id_changed {
+            CapSet::empty()
+        } else {
+            self.ambient_capset()
         };
 
         let mut file_permitted =
@@ -746,10 +763,10 @@ impl Credentials_ {
             file_capabilities.has_effective_flag()
                 && !candidate_permitted.contains(file_capabilities.permitted())
         }) {
-            return_errno_with_message!(
-                Errno::EPERM,
+            return Err(errno!(
+                EPERM,
                 "the executable requests file capabilities outside the computed permitted set"
-            );
+            ));
         }
 
         let new_permitted = if no_new_privs {
@@ -759,7 +776,12 @@ impl Credentials_ {
         };
         let new_effective = (file_effective & new_permitted) | (!file_effective & new_ambient);
 
-        Ok((new_permitted, new_effective, new_ambient))
+        Ok((
+            new_permitted,
+            new_effective,
+            new_ambient,
+            !file_effective.is_empty(),
+        ))
     }
 }
 

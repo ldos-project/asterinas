@@ -21,7 +21,7 @@ pub(super) fn sys_sched_getaffinity(
         0 => ctx.thread.atomic_cpu_affinity().load(Ordering::Relaxed),
         _ => match pid_table::pid_table_mut().get_thread(tid) {
             Some(thread) => thread.atomic_cpu_affinity().load(Ordering::Relaxed),
-            None => return_errno_with_message!(Errno::ESRCH, "the target thread does not exist"),
+            None => return Err(errno!(ESRCH, "the target thread does not exist")),
         },
     };
 
@@ -47,11 +47,31 @@ pub(super) fn sys_sched_setaffinity(
             .thread
             .atomic_cpu_affinity()
             .store(&user_cpu_set, Ordering::Relaxed),
+<<<<<<< HEAD
         _ => match pid_table::pid_table_mut().get_thread(tid) {
             Some(thread) => {
                 thread
                     .atomic_cpu_affinity()
                     .store(&user_cpu_set, Ordering::Relaxed);
+=======
+        _ => {
+            let thread = pid_table::pid_table_mut()
+                .get_thread(tid)
+                .ok_or_else(|| errno!(ESRCH, "the target thread does not exist"))?;
+            let posix_thread = thread.as_posix_thread().unwrap();
+
+            let caller_uid = ctx.posix_thread.credentials().euid();
+            let target_credentials = posix_thread.credentials();
+
+            if caller_uid != target_credentials.ruid() && caller_uid != target_credentials.euid() {
+                let target_process = posix_thread.process();
+
+                lsm_hooks::on_capable(lsm_hooks::CapableContext::new(
+                    target_process.user_ns().lock().as_ref(),
+                    ctx.posix_thread,
+                    CapSet::SYS_NICE,
+                ))?;
+>>>>>>> upstream/main
             }
             None => return_errno_with_message!(Errno::ESRCH, "the target thread does not exist"),
         },
@@ -72,7 +92,7 @@ fn read_cpu_set_from(
     cpu_set_ptr: Vaddr,
 ) -> Result<CpuSet> {
     if cpuset_size == 0 {
-        return_errno_with_message!(Errno::EINVAL, "invalid cpuset size");
+        return Err(errno!(EINVAL, "invalid cpuset size"));
     }
 
     let num_cpus = num_cpus();
@@ -94,7 +114,7 @@ fn read_cpu_set_from(
     }
 
     if ret_set.is_empty() {
-        return_errno_with_message!(Errno::EINVAL, "empty cpuset");
+        return Err(errno!(EINVAL, "empty cpuset"));
     }
 
     Ok(ret_set)
@@ -108,7 +128,7 @@ fn write_cpu_set_to(
     cpu_set_ptr: Vaddr,
 ) -> Result<usize> {
     if cpuset_size == 0 {
-        return_errno_with_message!(Errno::EINVAL, "invalid cpuset size");
+        return Err(errno!(EINVAL, "invalid cpuset size"));
     }
 
     let num_cpus = num_cpus();

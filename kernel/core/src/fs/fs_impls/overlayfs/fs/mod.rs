@@ -2,7 +2,7 @@
 
 //! The overlay filesystem object and its VFS-facing superblock surface.
 //!
-//! [`OverlayFs`] is the per-mount overlay filesystem object. Its [`FileSystem`]
+//! [`OverlayFs`] is the overlay filesystem object. Its [`FileSystem`]
 //! impl forwards the superblock surface to the underlying real filesystem.
 //!
 //! The `overlay` registration and the mount requests answered under it live in
@@ -120,6 +120,15 @@ impl FileSystem for OverlayFs {
         super_block
     }
 
+    fn max_name_len(&self) -> usize {
+        let topmost_layer = self
+            .layer_stack
+            .upper_layer()
+            .ok()
+            .unwrap_or(&self.layer_stack.lower_layers()[0]);
+        topmost_layer.fs().max_name_len()
+    }
+
     fn flags(&self) -> FsFlags {
         if self.policy.is_effective_read_only() {
             FsFlags::RDONLY
@@ -131,12 +140,16 @@ impl FileSystem for OverlayFs {
     fn set_fs_flags(&self, flags: FsFlags, _data: Option<&str>, _ctx: &Context) -> Result<()> {
         let current_flags = self.flags();
         if current_flags.contains(FsFlags::RDONLY) && !flags.contains(FsFlags::RDONLY) {
-            return_errno!(Errno::EROFS);
+            return Err(errno!(EROFS));
         }
         if flags != current_flags {
-            return_errno_with_message!(Errno::EINVAL, "unsupported overlayfs remount delta");
+            return Err(errno!(EINVAL, "unsupported overlayfs remount delta"));
         }
         Ok(())
+    }
+
+    fn options(&self) -> Option<String> {
+        Some(self.policy.render_fs_options(self.identity.mode()))
     }
 
     fn fs_event_subscriber_stats(&self) -> &FsEventSubscriberStats {

@@ -5,7 +5,6 @@
 use core::ops::Range;
 
 use align_ext::AlignExt;
-use ostd::task::Task;
 
 use super::{
     elf_file::{ElfHeaders, LoadablePhdr},
@@ -18,7 +17,7 @@ use crate::{
     },
     prelude::*,
     process::{
-        posix_thread::AsPosixThread,
+        credentials::ExecCred,
         process_vm::{AuxKey, AuxVec},
         program_loader::open_executable_file,
     },
@@ -52,19 +51,20 @@ pub(crate) struct ElfLoadInfo {
 ///
 /// This function will map ELF segments and
 /// initialize the init stack and heap.
-pub(crate) fn load_elf_to_vmar(
+pub(in crate::process::program_loader) fn load_elf_to_vmar(
     vmar: &Vmar,
     elf_file: Arc<dyn FileLike>,
     path_resolver: &PathResolver,
     elf_headers: ElfHeaders,
     argv: Vec<CString>,
     envp: Vec<CString>,
+    exec_cred: &ExecCred,
 ) -> Result<ElfLoadInfo> {
     let ldso = lookup_and_parse_ldso(&elf_headers, &elf_file, path_resolver)?;
 
     #[cfg_attr(target_arch = "loongarch64", expect(unused_mut))]
     let (elf_mapped_info, entry_point, mut aux_vec) =
-        map_vmos_and_build_aux_vec(vmar, ldso, &elf_headers, &elf_file)?;
+        map_vmos_and_build_aux_vec(vmar, ldso, &elf_headers, &elf_file, exec_cred)?;
     vmar.process_vm()
         .set_code_range(elf_mapped_info.code_range.clone());
     vmar.process_vm()
@@ -108,12 +108,9 @@ fn lookup_and_parse_ldso(
         };
 
         // Our FS requires the path to be valid UTF-8. This may be too restrictive.
-        let ldso_path = ldso_path.into_string().map_err(|_| {
-            Error::with_message(
-                Errno::ENOEXEC,
-                "the interpreter path is not a valid UTF-8 string",
-            )
-        })?;
+        let ldso_path = ldso_path
+            .into_string()
+            .map_err(|_| errno!(ENOEXEC, "the interpreter path is not a valid UTF-8 string",))?;
 
         let fs_path = FsPath::try_from(ldso_path.as_str())?;
         let ldso_path = path_resolver.lookup(&fs_path)?;
@@ -124,11 +121,11 @@ fn lookup_and_parse_ldso(
         let mut buf = Box::new([0u8; PAGE_SIZE]);
         let len = ldso_file.read_bytes_at(0, &mut *buf)?;
         if len < ElfHeaders::LEN {
-            return_errno_with_message!(Errno::EIO, "the interpreter format is invalid");
+            return Err(errno!(EIO, "the interpreter format is invalid"));
         }
 
         ElfHeaders::parse(&buf[..len])
-            .map_err(|_| Error::with_message(Errno::ELIBBAD, "the interpreter format is invalid"))?
+            .map_err(|_| errno!(ELIBBAD, "the interpreter format is invalid"))?
     };
 
     Ok(Some((ldso_file, ldso_elf)))
@@ -142,6 +139,7 @@ fn map_vmos_and_build_aux_vec(
     ldso: Option<(Arc<dyn FileLike>, ElfHeaders)>,
     parsed_elf: &ElfHeaders,
     elf_file: &Arc<dyn FileLike>,
+    exec_cred: &ExecCred,
 ) -> Result<(ElfMappedInfo, Vaddr, AuxVec)> {
     let ldso_load_info = if let Some((ldso_file, ldso_elf)) = ldso {
         Some(load_ldso(vmar, &ldso_file, &ldso_elf)?)
@@ -158,21 +156,11 @@ fn map_vmos_and_build_aux_vec(
         init_aux_vec(parsed_elf, &elf_mapped_info.full_range, ldso_base)?
     };
 
-    // Set AT_SECURE based on setuid/setgid bits and `no_new_privs`.
-    //
-    // FIXME: We should fetch the setuid/setgid bits and `no_new_privs` from
-    // the execve entry and pass them here, rather than re-fetching them here.
-    let mode = elf_file.path().mode()?;
-    let secure = if mode.has_set_uid() || mode.has_set_gid() {
-        let task = Task::current().unwrap();
-        match task.as_posix_thread() {
-            Some(posix_thread) if !posix_thread.credentials().no_new_privs() => 1,
-            _ => 0,
-        }
-    } else {
-        0
-    };
-    aux_vec.set(AuxKey::AT_SECURE, secure);
+    aux_vec.set(AuxKey::AT_UID, u32::from(exec_cred.ruid()).into());
+    aux_vec.set(AuxKey::AT_EUID, u32::from(exec_cred.new_euid()).into());
+    aux_vec.set(AuxKey::AT_GID, u32::from(exec_cred.rgid()).into());
+    aux_vec.set(AuxKey::AT_EGID, u32::from(exec_cred.new_egid()).into());
+    aux_vec.set(AuxKey::AT_SECURE, exec_cred.secure_exec().into());
 
     let entry_point = if let Some(ldso_load_info) = ldso_load_info {
         ldso_load_info.entry_point
@@ -180,12 +168,7 @@ fn map_vmos_and_build_aux_vec(
         elf_mapped_info
             .full_range
             .relocated_addr_of(parsed_elf.entry_point())
-            .ok_or_else(|| {
-                Error::with_message(
-                    Errno::ENOEXEC,
-                    "the entry point is not located in any segments",
-                )
-            })?
+            .ok_or_else(|| errno!(ENOEXEC, "the entry point is not located in any segments",))?
     };
 
     Ok((elf_mapped_info, entry_point, aux_vec))
@@ -209,12 +192,7 @@ fn load_ldso(
     let range = elf_mapped_info.full_range;
     let entry_point = range
         .relocated_addr_of(ldso_elf.entry_point())
-        .ok_or_else(|| {
-            Error::with_message(
-                Errno::ENOEXEC,
-                "the entry point is not located in any segments",
-            )
-        })?;
+        .ok_or_else(|| errno!(ENOEXEC, "the entry point is not located in any segments",))?;
     Ok(LdsoLoadInfo { entry_point, range })
 }
 
@@ -284,10 +262,10 @@ fn map_segment_vmos(
             let offset = (PIE_BASE_ADDR + nr_pages_padding * PAGE_SIZE).align_down(align);
 
             if offset < VMAR_LOWEST_ADDR {
-                return_errno_with_message!(Errno::EPERM, "the mapping address is too small");
+                return Err(errno!(EPERM, "the mapping address is too small"));
             }
             if VMAR_CAP_ADDR - offset < map_size {
-                return_errno_with_message!(Errno::ENOMEM, "the mapping address is too large");
+                return Err(errno!(ENOMEM, "the mapping address is too large"));
             }
             vmar.new_map(map_size, VmPerms::empty())
                 .align(align)
@@ -320,7 +298,7 @@ fn map_segment_vmos(
         // Not relocatable object. Map as-is.
 
         if elf_va_range.start < VMAR_LOWEST_ADDR {
-            return_errno_with_message!(Errno::EPERM, "the mapping address is too small");
+            return Err(errno!(EPERM, "the mapping address is too small"));
         }
 
         // Allocate a continuous range of virtual memory for all segments in advance.
@@ -463,20 +441,20 @@ fn init_aux_vec(
     aux_vec.set(AuxKey::AT_PAGESZ, PAGE_SIZE as _);
 
     let Some(ph_vaddr) = elf_map_range.relocated_addr_of(elf.find_vaddr_of_phdrs()?) else {
-        return_errno_with_message!(
-            Errno::ENOEXEC,
+        return Err(errno!(
+            ENOEXEC,
             "the ELF program headers are not located in any segments"
-        );
+        ));
     };
     aux_vec.set(AuxKey::AT_PHDR, ph_vaddr as u64);
     aux_vec.set(AuxKey::AT_PHNUM, elf.ph_count() as u64);
     aux_vec.set(AuxKey::AT_PHENT, elf.ph_ent() as u64);
 
     let Some(entry_vaddr) = elf_map_range.relocated_addr_of(elf.entry_point()) else {
-        return_errno_with_message!(
-            Errno::ENOEXEC,
+        return Err(errno!(
+            ENOEXEC,
             "the entry point is not located in any segments"
-        );
+        ));
     };
     aux_vec.set(AuxKey::AT_ENTRY, entry_vaddr as u64);
 

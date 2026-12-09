@@ -64,16 +64,16 @@ pub(crate) fn do_execve(
     let exec_cred = prepare_exec_cred(program_to_load.elf_path(), ctx)?;
 
     let new_vmar = VmarHandle::new(ProcessVm::new(executable_path.clone()));
-    let elf_load_info = program_to_load.load_to_vmar(&new_vmar, &path_resolver)?;
+    let elf_load_info = program_to_load.load_to_vmar(&new_vmar, &path_resolver, &exec_cred)?;
 
     // Ensure no other thread is concurrently performing exit_group or execve.
     // If such an operation is in progress, return EAGAIN.
     let mut task_set = ctx.process.tasks().lock();
     if task_set.has_exited_group() || task_set.in_execve() {
-        return_errno_with_message!(
-            Errno::EAGAIN,
+        return Err(errno!(
+            EAGAIN,
             "the process has exited or has already executed a new program"
-        );
+        ));
     }
     task_set.start_execve();
 
@@ -135,7 +135,7 @@ fn read_cstring_vec(
             .read_cstring(cstring_ptr, max_string_len)
             .map_err(|err| {
                 if err.error() == Errno::ENAMETOOLONG {
-                    Error::with_message(Errno::E2BIG, "there are too many bytes in the argument")
+                    errno!(E2BIG, "there are too many bytes in the argument")
                 } else {
                     err
                 }
@@ -143,7 +143,7 @@ fn read_cstring_vec(
         res.push(cstring);
     }
 
-    return_errno_with_message!(Errno::E2BIG, "there are too many arguments");
+    Err(errno!(E2BIG, "there are too many arguments"))
 }
 
 /// Prepares credential changes.
@@ -175,7 +175,7 @@ fn prepare_exec_cred(elf_path: &Path, ctx: &Context) -> Result<ExecCred> {
     } else {
         None
     };
-    let setgid = if elf_mode.has_set_gid() {
+    let setgid = if elf_mode.has_set_gid() && elf_mode.is_group_executable() {
         Some(elf_path.group()?)
     } else {
         None
@@ -260,7 +260,7 @@ fn wait_other_threads_exit(ctx: &Context) -> Result<()> {
             .set_signalled_waker(waker.clone(), PauseReason::Sleep);
         if ctx.has_pending_sigkill() {
             ctx.posix_thread.clear_signalled_waker();
-            return_errno_with_message!(Errno::EAGAIN, "the current thread has received SIGKILL");
+            return Err(errno!(EAGAIN, "the current thread has received SIGKILL"));
         }
 
         tasks.set_execve_waker(waker);
@@ -349,7 +349,7 @@ fn apply_exec_cred(
     credentials: &Credentials<ReadWriteOp>,
     exec_cred: ExecCred,
 ) -> Result<()> {
-    if exec_cred.will_change_ids() {
+    if exec_cred.honors_setid() {
         process.clear_parent_death_signal();
     }
     credentials.apply_exec_cred(exec_cred)?;
@@ -371,7 +371,7 @@ fn unshare_and_close_files(ctx: &Context) {
 
     let closed_files = {
         let file_table = ctx.thread_local.borrow_file_table();
-        let mut file_table_locked = file_table.unwrap().write();
+        let mut file_table_locked = file_table.write();
         file_table_locked.close_files_on_exec()
     };
     drop(closed_files);

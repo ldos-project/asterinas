@@ -25,12 +25,12 @@ use aster_drm::{
     device::{DrmDevice, DrmFeatures},
     gem::{DrmGemOps, object::DrmGemObject, shmem::DrmGemShmemBackend},
     kms::{
-        DrmKmsOps, DrmModeConfig,
+        DrmKms, DrmKmsOps, KmsModeConfig,
         display_info::{DrmDisplayInfo, SubpixelOrder},
         display_mode::DrmDisplayMode,
         objects::{
             KmsObjectIndex,
-            builder::DrmKmsObjectStoreBuilder,
+            builder::KmsObjectStoreBuilder,
             connector::{
                 DrmConnector, DrmConnectorProbeState, DrmConnectorStatus, DrmConnectorType,
             },
@@ -78,12 +78,12 @@ struct SimpleDrmDevice {
     boot_framebuffer: Arc<FrameBuffer>,
     features: DrmFeatures,
     pixel_format: DrmPixelFormat,
-    mode_config: DrmModeConfig,
+    kms: DrmKms,
 }
 
 impl SimpleDrmDevice {
     fn new(boot_framebuffer: &Arc<FrameBuffer>) -> Result<Self> {
-        let mut builder = DrmKmsObjectStoreBuilder::default();
+        let mut builder = KmsObjectStoreBuilder::default();
         let pixel_format = match boot_framebuffer.pixel_format() {
             PixelFormat::BgrReserved => DrmPixelFormat::XRGB8888,
             format => {
@@ -109,42 +109,37 @@ impl SimpleDrmDevice {
         builder.attach_encoder_to_crtc(encoder, crtc)?;
         builder.attach_connector_to_encoder(connector, encoder)?;
 
-        let object_store = builder.build()?;
-
         let width = u32::try_from(boot_framebuffer.width())?;
         let height = u32::try_from(boot_framebuffer.height())?;
 
-        let mode_config = DrmModeConfig::new(
-            DrmSize::new(1, 1),
-            DrmSize::new(width, height),
-            object_store,
-        )?
-        .set_shadow_buffer();
+        let mode_config = KmsModeConfig::new(DrmSize::new(1, 1), DrmSize::new(width, height))?
+            .set_shadow_buffer();
+        let kms = DrmKms::new(mode_config, builder.build()?);
 
         Ok(Self {
             boot_framebuffer: boot_framebuffer.clone(),
             features: DrmFeatures::empty(),
             pixel_format,
-            mode_config,
+            kms,
         })
     }
 
     fn flush_framebuffer(&self, framebuffer: &DrmFramebuffer, source_rect: DrmRect) -> Result<()> {
         if framebuffer.pixel_format() != self.pixel_format {
-            return_errno_with_message!(
-                Errno::EINVAL,
+            return Err(errno!(
+                EINVAL,
                 "the DRM framebuffer format is not supported by simpledrm"
-            );
+            ));
         }
 
         let framebuffer_size = framebuffer.size();
         let framebuffer_rect =
             DrmRect::new(0, 0, framebuffer_size.width(), framebuffer_size.height());
         if !framebuffer_rect.contains_rect(&source_rect) {
-            return_errno_with_message!(
-                Errno::EINVAL,
+            return Err(errno!(
+                EINVAL,
                 "the simpledrm scanout rectangle exceeds the DRM framebuffer"
-            );
+            ));
         }
 
         let output_width = self.boot_framebuffer.width();
@@ -152,10 +147,10 @@ impl SimpleDrmDevice {
         if source_rect.width() as usize != output_width
             || source_rect.height() as usize != output_height
         {
-            return_errno_with_message!(
-                Errno::EINVAL,
+            return Err(errno!(
+                EINVAL,
                 "the simpledrm scanout size does not match the physical framebuffer"
-            );
+            ));
         }
 
         let bytes_per_pixel = framebuffer.pixel_format().bytes_per_pixel();
@@ -164,10 +159,10 @@ impl SimpleDrmDevice {
             .ok_or(Errno::EOVERFLOW)?;
         let destination_pitch = self.boot_framebuffer.line_size();
         if row_len > destination_pitch {
-            return_errno_with_message!(
-                Errno::EINVAL,
+            return Err(errno!(
+                EINVAL,
                 "the simpledrm scanout row exceeds the physical framebuffer pitch"
-            );
+            ));
         }
 
         let source_pitch = framebuffer.pitch() as usize;
@@ -224,8 +219,8 @@ impl DrmGemOps for SimpleDrmDevice {
 }
 
 impl DrmKmsOps for SimpleDrmDevice {
-    fn mode_config(&self) -> &DrmModeConfig {
-        &self.mode_config
+    fn kms(&self) -> &DrmKms {
+        &self.kms
     }
 
     fn probe_connector(&self, _connector: &DrmConnector) -> Result<DrmConnectorProbeState> {

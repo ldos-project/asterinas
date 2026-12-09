@@ -201,6 +201,7 @@ impl From<Error> for VmoCommitError {
 }
 
 impl From<ostd::Error> for VmoCommitError {
+    #[track_caller]
     fn from(e: ostd::Error) -> Self {
         Error::from(e).into()
     }
@@ -310,7 +311,7 @@ impl Vmo {
     fn commit_on_anonymous(&self, page_idx: usize) -> Result<CachePage> {
         let mut locked_pages = self.pages.lock();
         if page_idx >= self.size().div_ceil(PAGE_SIZE) {
-            return_errno_with_message!(Errno::EINVAL, "the offset is outside the VMO");
+            return Err(errno!(EINVAL, "the offset is outside the VMO"));
         }
 
         let mut cursor = locked_pages.cursor_mut(page_idx as u64);
@@ -351,8 +352,8 @@ impl Vmo {
     ) -> Result<(CachePage, VmoMapMode), VmoCommitError> {
         let page_idx = offset / PAGE_SIZE;
         if offset >= self.size() {
-            return Err(VmoCommitError::Err(Error::with_message(
-                Errno::EINVAL,
+            return Err(VmoCommitError::Err(errno!(
+                EINVAL,
                 "the offset is outside the VMO",
             )));
         }
@@ -435,8 +436,8 @@ impl Vmo {
         ) -> Result<(), VmoCommitError>,
     {
         if range.end > self.size() {
-            return Err(VmoCommitError::Err(Error::with_message(
-                Errno::EINVAL,
+            return Err(VmoCommitError::Err(errno!(
+                EINVAL,
                 "the range to operate exceeds the VMO size",
             )));
         }
@@ -647,7 +648,7 @@ impl Vmo {
             return Ok(());
         }
         if range.end > self.size() {
-            return_errno_with_message!(Errno::EINVAL, "the range to fill exceeds the VMO size");
+            return Err(errno!(EINVAL, "the range to fill exceeds the VMO size"));
         }
 
         static ZERO_PAGE: [u8; PAGE_SIZE] = [0; PAGE_SIZE];
@@ -854,7 +855,8 @@ impl PageSelection {
             PageSelection::Flush if state.is_dirty() => true,
             PageSelection::Flush if state.is_uninit() => false,
             PageSelection::Flush if let Some(locked_page) = page.try_lock_guard() => {
-                locked_page.is_writing_back()
+                // Submission may have rolled back after the initial state read.
+                locked_page.state().is_dirty() || locked_page.is_writing_back()
             }
             // We need to wait for all the pages that are being written back to finish before
             // returning from `flush()`. But we don't know whether this page is being writing back
@@ -887,13 +889,16 @@ impl<'a> BackedVmo<'a> {
         let mut locked_dirty_pages = Vec::new();
         let mut maybe_writing_back_pages = Vec::new();
         for (idx, page) in pages_to_flush {
-            if !page.state().is_dirty() {
-                maybe_writing_back_pages.push(page);
-                continue;
-            }
-            let locked_page = page.lock();
+            // A concurrent submitter may still restore dirty after rejection.
+            // Decide whether to submit only after acquiring its page lock.
+            let mut locked_page = page.lock();
             if locked_page.state().is_dirty() {
-                locked_page.set_up_to_date();
+                // Even an unattempted page may have an older writeback to wait
+                // for if submission of an earlier run fails.
+                if locked_page.is_writing_back() {
+                    maybe_writing_back_pages.push(locked_page.deref().clone());
+                }
+                locked_page.prepare_writeback();
                 locked_dirty_pages.push((idx, locked_page));
             } else if locked_page.is_writing_back() {
                 maybe_writing_back_pages.push(locked_page.unlock());
@@ -907,39 +912,40 @@ impl<'a> BackedVmo<'a> {
         drop(locked_rmap);
 
         let mut io_batch = IoBatch::with_capacity(locked_dirty_pages.len());
-        for locked_page_run in locked_dirty_pages
-            .chunk_by_mut(|(page_idx, _), (next_page_idx, _)| page_idx + 1 == *next_page_idx)
-        {
-            // Single page in one run.
-            if locked_page_run.len() == 1 {
-                let (idx, locked_page) = &mut locked_page_run[0];
-                self.backend
-                    .write_page_async(*idx, locked_page.detach(), &mut io_batch)?;
-                continue;
-            }
-
-            // Multiple pages in one run.
-            let start_idx = locked_page_run[0].0;
-            let mut locked_pages = locked_page_run
-                .iter_mut()
-                .map(|(_, locked_page)| locked_page.detach());
-            let pages = PageRun::new(start_idx, &mut locked_pages);
-            if let Err(err) = self.backend.write_pages_async(pages, &mut io_batch) {
-                for locked_page in locked_pages {
-                    locked_page.set_dirty();
+        let submission_result = (|| {
+            for locked_page_run in locked_dirty_pages
+                .chunk_by_mut(|(page_idx, _), (next_page_idx, _)| page_idx + 1 == *next_page_idx)
+            {
+                // Single page in one run.
+                if locked_page_run.len() == 1 {
+                    let (idx, locked_page) = &mut locked_page_run[0];
+                    self.backend
+                        .write_page_async(*idx, locked_page.detach(), &mut io_batch)?;
+                    continue;
                 }
-                let _ = io_batch.wait_all();
-                return Err(err);
+
+                // Multiple pages in one run.
+                let start_idx = locked_page_run[0].0;
+                let mut locked_pages = locked_page_run
+                    .iter_mut()
+                    .map(|(_, locked_page)| locked_page.detach());
+                let pages = PageRun::new(start_idx, &mut locked_pages);
+                self.backend.write_pages_async(pages, &mut io_batch)?;
             }
-        }
-        io_batch.wait_all()?;
+            Ok(())
+        })();
+
+        // Restore and unlock every unsubmitted page, including later runs,
+        // before waiting. Accepted requests retain their completion callbacks.
+        drop(locked_dirty_pages);
+        let completion_result = io_batch.wait_all().map_err(Error::from);
 
         for page in maybe_writing_back_pages {
             let locked_page = page.lock();
             locked_page.wait_until_finish_writing_back();
         }
 
-        Ok(())
+        submission_result.and(completion_result)
     }
 
     /// Removes up-to-date (clean) pages in the specified byte range from the page cache.
@@ -1042,7 +1048,7 @@ impl<'a> BackedVmo<'a> {
     fn commit_on_internal(&self, page_idx: usize, commit_mode: CommitMode) -> Result<CachePage> {
         let mut locked_pages = self.pages.lock();
         if page_idx >= self.size().div_ceil(PAGE_SIZE) {
-            return_errno_with_message!(Errno::EINVAL, "the offset is outside the VMO");
+            return Err(errno!(EINVAL, "the offset is outside the VMO"));
         }
 
         let mut cursor = locked_pages.cursor_mut(page_idx as u64);
@@ -1203,7 +1209,7 @@ impl WritableMappingStatus {
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
                 (v >= 0).then(|| v + 1)
             })
-            .map_err(|_| Error::with_message(Errno::EPERM, "writable mappings have been denied"))?;
+            .map_err(|_| errno!(EPERM, "writable mappings have been denied"))?;
         Ok(())
     }
 
@@ -1216,9 +1222,7 @@ impl WritableMappingStatus {
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
                 (v <= 0).then_some(-1)
             })
-            .map_err(|_| {
-                Error::with_message(Errno::EBUSY, "there are still active writable mappings")
-            })?;
+            .map_err(|_| errno!(EBUSY, "there are still active writable mappings"))?;
         Ok(())
     }
 

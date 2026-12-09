@@ -64,8 +64,11 @@ mod private {
             } else {
                 self.wait_events(events, timeout.as_ref(), try_op)
                     .map_err(|err| match err.error() {
+                        Errno::ERESTARTSYS if timeout.is_some() => {
+                            errno!(EINTR, "the socket operation is interrupted by a signal")
+                        }
                         Errno::ETIME => {
-                            Error::with_message(Errno::EAGAIN, "the socket timeout expired")
+                            errno!(EAGAIN, "the socket timeout expired")
                         }
                         _ => err,
                     })
@@ -74,7 +77,7 @@ mod private {
 
         /// Handles commands specific to its protocol or socket type.
         fn protocol_ioctl(&self, _raw_ioctl: RawIoctl) -> Result<i32> {
-            return_errno_with_message!(Errno::ENOTTY, "the socket ioctl command is unknown");
+            Err(errno!(ENOTTY, "the socket ioctl command is unknown"))
         }
     }
 }
@@ -83,6 +86,7 @@ mod private {
 #[trace_methods]
 pub(crate) trait Socket: private::SocketPrivate + Send + Sync {
     /// Assigns the specified address to the socket.
+<<<<<<< HEAD
     #[trace]
     fn bind(&self, #[trace(only = call)] _socket_addr: SocketAddr) -> Result<()> {
         return_errno_with_message!(Errno::EOPNOTSUPP, "bind() is not supported");
@@ -92,48 +96,62 @@ pub(crate) trait Socket: private::SocketPrivate + Send + Sync {
     #[trace]
     fn connect(&self, #[trace(only = call)] _socket_addr: SocketAddr) -> Result<()> {
         return_errno_with_message!(Errno::EOPNOTSUPP, "connect() is not supported");
+=======
+    fn bind(&self, _socket_addr: SocketAddr) -> Result<()> {
+        Err(errno!(EOPNOTSUPP, "bind() is not supported"))
+    }
+
+    /// Builds a connection for the given address
+    fn connect(&self, _socket_addr: SocketAddr) -> Result<()> {
+        Err(errno!(EOPNOTSUPP, "connect() is not supported"))
+>>>>>>> upstream/main
     }
 
     /// Listens for connections on the socket.
     #[trace]
     fn listen(&self, _backlog: usize) -> Result<()> {
-        return_errno_with_message!(Errno::EOPNOTSUPP, "listen() is not supported");
+        Err(errno!(EOPNOTSUPP, "listen() is not supported"))
     }
 
     /// Accepts a connection on the socket.
     #[projection(opaque)]
     #[trace]
     fn accept(&self, _is_nonblocking: bool) -> Result<(Arc<dyn FileLike>, SocketAddr)> {
-        return_errno_with_message!(Errno::EOPNOTSUPP, "accept() is not supported");
+        Err(errno!(EOPNOTSUPP, "accept() is not supported"))
     }
 
     /// Shuts down part of a full-duplex connection.
     #[trace]
     fn shutdown(&self, _cmd: SockShutdownCmd) -> Result<()> {
-        return_errno_with_message!(Errno::EOPNOTSUPP, "shutdown() is not supported");
+        Err(errno!(EOPNOTSUPP, "shutdown() is not supported"))
     }
 
     /// Gets the address of this socket.
     fn addr(&self) -> Result<SocketAddr> {
-        return_errno_with_message!(Errno::EOPNOTSUPP, "getsockname() is not supported");
+        Err(errno!(EOPNOTSUPP, "getsockname() is not supported"))
     }
 
     /// Gets the address of the peer socket.
     fn peer_addr(&self) -> Result<SocketAddr> {
-        return_errno_with_message!(Errno::EOPNOTSUPP, "getpeername() is not supported");
+        Err(errno!(EOPNOTSUPP, "getpeername() is not supported"))
     }
 
     /// Gets options on the socket.
     ///
     /// If the method succeeds, the result will be stored in the `option` parameter.
     fn get_option(&self, _option: &mut dyn SocketOption) -> Result<()> {
-        return_errno_with_message!(Errno::EOPNOTSUPP, "getsockopt() is not supported");
+        Err(errno!(EOPNOTSUPP, "getsockopt() is not supported"))
     }
 
     /// Sets options on the socket.
+<<<<<<< HEAD
     #[trace]
     fn set_option(&self, #[projection(opaque)] _option: &dyn SocketOption) -> Result<()> {
         return_errno_with_message!(Errno::EOPNOTSUPP, "setsockopt() is not supported");
+=======
+    fn set_option(&self, _option: &dyn SocketOption) -> Result<()> {
+        Err(errno!(EOPNOTSUPP, "setsockopt() is not supported"))
+>>>>>>> upstream/main
     }
 
     /// Sends a message on the socket.
