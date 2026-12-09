@@ -23,15 +23,11 @@ use core::{
 use aster_logger::println;
 use crossbeam_utils::CachePadded;
 use ostd::{
-    info,
-    orpc::{
+    info, orpc::{
         oqueue::{
-            ConsumableOQueue, ConsumableOQueueRef, GenericOQueueRef, LifetimelessElementDescriptor,
-            OQueue as OtherOQueue, OQueueRef, Projection,
-        },
-        sync::Blocker,
-    },
-    sync::{Waker, WakerKey},
+            ConsumableOQueue, ConsumableOQueueRef, LifetimelessElementDescriptor, OQueue as OtherOQueue, OQueueBuilder, OQueueRef, Projection, Visibility,
+        }, sync::Blocker,
+    }, sync::{Waker, WakerKey},
 };
 
 use super::{BENCH_Q_TYPE, Benchmark, BenchmarkHarness, time};
@@ -1322,11 +1318,18 @@ impl OQueueBenchmark {
     }
 
     fn get_ref_oqueue(&self) -> OQueueRef<u64> {
-        GenericOQueueRef::new_anonymous(2 << 20)
+        OQueueBuilder::new()
+            .default_buffer_length(2 << 20)
+            .visibility(Visibility::None)
+            .build()
     }
 
     fn get_consumable_oqueue(&self) -> ConsumableOQueueRef<u64> {
-        ConsumableOQueueRef::new_anonymous(2 << 20)
+        OQueueBuilder::new()
+            .default_buffer_length(2 << 20)
+            .visibility(Visibility::None)
+            .allow_consumers()
+            .build()
     }
 }
 
