@@ -94,6 +94,7 @@ test_ext2 "/ext2" "test_file.txt"
 ./ext2/open_dir
 ./ext2/open_unlink
 ./ext2/permissions
+./ext2/preadv_short_read
 ./ext2/readdir
 ./ext2/rename
 ./ext2/rmdir
@@ -120,6 +121,8 @@ TEST_TMPDIR=/exfat TEST_DIRECT=1 ./empty_write/empty_write
 TEST_TMPDIR=/ext2 TEST_DIRECT=0 ./empty_write/empty_write
 TEST_TMPDIR=/ext2 TEST_DIRECT=1 ./empty_write/empty_write
 
+./exfat/read_eof
+
 ./getcwd/getcwd
 
 ./inotify/inotify_align
@@ -131,6 +134,9 @@ TEST_TMPDIR=/ext2 TEST_DIRECT=1 ./empty_write/empty_write
 ./isolation/chroot
 ./isolation/pivot_root
 
+TEST_TMPDIR=/tmp ./link/link_unlinked
+TEST_TMPDIR=/ext2 ./link/link_unlinked
+
 ./mount/listmount
 ./mount/mount_api
 ./mount/mount_capability
@@ -139,11 +145,17 @@ TEST_TMPDIR=/ext2 TEST_DIRECT=1 ./empty_write/empty_write
 ./mount/mount_propagation
 ./mount/mount_readonly
 
+TEST_TMPDIR=/tmp ./name_max/name_max
+TEST_TMPDIR=/ext2 ./name_max/name_max
+
 ./overlayfs/lchown_lower_symlink
 ./overlayfs/link_lower_file
 ./overlayfs/mknod_whiteout_rejected
+./overlayfs/nested_metacopy_redirect
+./overlayfs/opaque_redirect
 ./overlayfs/ovl_test
 ./overlayfs/readdir_small_buffer
+./overlayfs/redirect_metacopy
 ./overlayfs/rmdir_lower_only_nonempty
 ./overlayfs/sparse_copyup_consistency
 ./overlayfs/xino_dino_identity
@@ -151,6 +163,7 @@ TEST_TMPDIR=/ext2 TEST_DIRECT=1 ./empty_write/empty_write
 ./procfs/dentry_cache
 ./procfs/fd
 ./procfs/getdents
+./procfs/mounts
 ./procfs/mountstats
 ./procfs/pid_mem
 ./procfs/proc_fd_open_fifo_after_setid
@@ -165,10 +178,15 @@ TEST_TMPDIR=/ext2 TEST_DIRECT=1 ./empty_write/empty_write
 ./pseudofs/pseudo_inode
 ./pseudofs/pseudo_mount
 
+./ramfs/fallocate
+./ramfs/read_eof
+./ramfs/read_truncate_race
 ./ramfs/readdir
 
 ./rename/permission
 ./rename/same_inode
+TEST_TMPDIR=/tmp ./rename/replaced_link_count
+TEST_TMPDIR=/ext2 ./rename/replaced_link_count
 
 ./statx/btime
 

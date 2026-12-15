@@ -6,6 +6,7 @@ set -e
 
 ./epoll/epoll_cycle
 ./epoll/epoll_err
+./epoll/poll_duplicate
 ./epoll/poll_err
 ./epoll/test_epoll_pwait.sh
 
@@ -16,6 +17,7 @@ set -e
 ./file_io/block_device
 ./file_io/fcntl_lock
 ./file_io/fcntl_owner
+./file_io/fcntl_sigio
 ./file_io/fcntl_status_flags
 ./file_io/file_err
 ./file_io/iovec_err

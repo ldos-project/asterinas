@@ -34,7 +34,7 @@ use crate::{
     device::{DrmDevice, DrmMaster},
     gem::object::DrmGemObject,
     has_current_sys_admin,
-    kms::objects::{KmsObjectId, framebuffer::DrmFramebuffer},
+    kms::objects::{KmsObjectId, framebuffer::DrmFramebuffer, property::blob::DrmPropertyBlob},
     minor::{DrmMinor, DrmMinorType},
 };
 
@@ -55,6 +55,8 @@ pub(super) struct DrmFile {
     gem_handles: Mutex<DrmGemHandleTable>,
     /// Framebuffers created through this open file.
     framebuffers: Mutex<Vec<Arc<DrmFramebuffer>>>,
+    /// Property blobs created through this open file.
+    property_blobs: Mutex<Vec<Arc<DrmPropertyBlob>>>,
 }
 
 impl DrmFile {
@@ -94,6 +96,7 @@ impl DrmFile {
 
             gem_handles: Mutex::new(DrmGemHandleTable::new()),
             framebuffers: Mutex::new(Vec::new()),
+            property_blobs: Mutex::new(Vec::new()),
         }
     }
 
@@ -170,7 +173,7 @@ impl DrmFile {
             .objects
             .get(&handle)
             .cloned()
-            .ok_or_else(|| Error::with_message(Errno::ENOENT, "the GEM handle is invalid"))
+            .ok_or_else(|| errno!(ENOENT, "the GEM handle is invalid"))
     }
 
     pub(super) fn map_gem_handle(&self, handle: u32) -> Result<u64> {
@@ -181,7 +184,7 @@ impl DrmFile {
     pub(super) fn remove_gem_object(&self, handle: u32) -> Result<()> {
         let mut gem_handles = self.gem_handles.lock();
         let Some(gem_object) = gem_handles.remove(handle) else {
-            return_errno_with_message!(Errno::EINVAL, "the GEM handle is invalid");
+            return Err(errno!(EINVAL, "the GEM handle is invalid"));
         };
         drop(gem_handles);
 
@@ -190,16 +193,7 @@ impl DrmFile {
     }
 
     pub(super) fn add_framebuffer(&self, framebuffer: Arc<DrmFramebuffer>) {
-        let mut framebuffers = self.framebuffers.lock();
-        framebuffers.push(framebuffer);
-    }
-
-    pub(super) fn lookup_framebuffer(&self, id: KmsObjectId) -> Option<Arc<DrmFramebuffer>> {
-        self.framebuffers
-            .lock()
-            .iter()
-            .find(|framebuffer| framebuffer.id() == id)
-            .cloned()
+        self.framebuffers.lock().push(framebuffer);
     }
 
     pub(super) fn framebuffer_ids(&self) -> Vec<KmsObjectId> {
@@ -210,12 +204,31 @@ impl DrmFile {
             .collect()
     }
 
-    pub(super) fn remove_framebuffer(&self, id: KmsObjectId) -> Option<Arc<DrmFramebuffer>> {
+    pub(super) fn remove_framebuffer(&self, id: KmsObjectId) -> Result<Arc<DrmFramebuffer>> {
         let mut framebuffers = self.framebuffers.lock();
         let position = framebuffers
             .iter()
-            .position(|framebuffer| framebuffer.id() == id)?;
-        Some(framebuffers.swap_remove(position))
+            .position(|framebuffer| framebuffer.id() == id)
+            .ok_or_else(|| errno!(ENOENT, "the DRM framebuffer is not owned by this file"))?;
+
+        Ok(framebuffers.swap_remove(position))
+    }
+
+    pub(super) fn add_property_blob(&self, blob: Arc<DrmPropertyBlob>) {
+        self.property_blobs.lock().push(blob);
+    }
+
+    pub(super) fn remove_property_blob(
+        &self,
+        blob: &Arc<DrmPropertyBlob>,
+    ) -> Result<Arc<DrmPropertyBlob>> {
+        let mut property_blobs = self.property_blobs.lock();
+        let position = property_blobs
+            .iter()
+            .position(|owned_blob| Arc::ptr_eq(owned_blob, blob))
+            .ok_or_else(|| errno!(EPERM, "the DRM property blob is not owned by this file"))?;
+
+        Ok(property_blobs.swap_remove(position))
     }
 
     /// Keeps tracking the ioctl caller while this file has never been master,
@@ -255,20 +268,17 @@ impl DrmFile {
         if auth_state.was_master && is_owner_process {
             Ok(())
         } else {
-            return_errno_with_message!(
-                Errno::EACCES,
+            Err(errno!(
+                EACCES,
                 "the DRM master control requires CAP_SYS_ADMIN or ownership"
-            )
+            ))
         }
     }
 
     fn primary_auth(&self) -> Result<&DrmPrimaryAuth> {
-        self.auth.as_ref().ok_or_else(|| {
-            Error::with_message(
-                Errno::EACCES,
-                "the DRM operation requires a primary-node file",
-            )
-        })
+        self.auth
+            .as_ref()
+            .ok_or_else(|| errno!(EACCES, "the DRM operation requires a primary-node file",))
     }
 }
 
@@ -283,7 +293,7 @@ impl PerOpenFileOps for DrmFile {
 
     fn mappable(&self, request: FileMmapRequest) -> Result<MappableObject<'_>> {
         if !request.is_shared() {
-            return_errno_with_message!(Errno::EINVAL, "private DRM mappings are not supported");
+            return Err(errno!(EINVAL, "private DRM mappings are not supported"));
         }
 
         Ok(MappableObject::Device(self as &dyn Mappable))
@@ -319,7 +329,7 @@ impl FileOps for DrmFile {
         _writer: &mut VmWriter,
         _status_flags: StatusFlags,
     ) -> Result<usize> {
-        return_errno_with_message!(Errno::EINVAL, "reading from a DRM file is not supported")
+        Err(errno!(EINVAL, "reading from a DRM file is not supported"))
     }
 
     fn write_at(
@@ -328,7 +338,7 @@ impl FileOps for DrmFile {
         _reader: &mut VmReader,
         _status_flags: StatusFlags,
     ) -> Result<usize> {
-        return_errno_with_message!(Errno::EINVAL, "writing to a DRM file is not supported")
+        Err(errno!(EINVAL, "writing to a DRM file is not supported"))
     }
 }
 
@@ -341,14 +351,6 @@ impl Pollable for DrmFile {
 
 impl Drop for DrmFile {
     fn drop(&mut self) {
-        let device = self.minor.device().clone();
-        if let Some(kms_ops) = device.as_kms_ops() {
-            let mut object_store = kms_ops.mode_config().object_store().lock();
-            for framebuffer in self.framebuffers.get_mut().drain(..) {
-                object_store.free_object_id(framebuffer.id());
-            }
-        }
-
         for gem_object in self.gem_handles.get_mut().drain() {
             gem_object.revoke_mmap(self.client_id);
         }
@@ -419,7 +421,7 @@ impl DrmGemHandleTable {
 
     fn insert(&mut self, object: Arc<DrmGemObject>) -> Result<u32> {
         let Some(handle) = self.allocator.alloc() else {
-            return_errno_with_message!(Errno::ENOMEM, "no GEM handles are available");
+            return Err(errno!(ENOMEM, "no GEM handles are available"));
         };
 
         let previous = self.objects.insert(handle, object);

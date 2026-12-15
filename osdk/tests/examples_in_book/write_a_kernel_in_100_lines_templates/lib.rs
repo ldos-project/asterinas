@@ -28,9 +28,9 @@ use ostd::user::{DummyUserHooks, ReturnReason, UserMode};
 #[ostd::main]
 pub fn main() {
     let vm_space = Arc::new(create_vm_space(PROGRAM_BINARY));
-    vm_space.activate();
+    vm_space.activate(&ostd::irq::disable_local());
     let user_task = create_user_task(vm_space);
-    user_task.run();
+    user_task.start();
 }
 
 fn create_vm_space(program: &[u8]) -> VmSpace {
@@ -83,7 +83,7 @@ fn create_user_task(vm_space: Arc<VmSpace>) -> Arc<Task> {
             let user_context = user_mode.context_mut();
             if ReturnReason::UserSyscall == return_reason {
                 let vm_space = current.data().downcast_ref::<Arc<VmSpace>>().unwrap();
-                handle_syscall(user_context, &vm_space);
+                handle_syscall(user_context, vm_space);
             }
         }
     }

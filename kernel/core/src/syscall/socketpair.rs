@@ -47,10 +47,12 @@ pub(super) fn sys_socketpair(
         (CSocketAddrFamily::AF_UNIX, SockType::SOCK_RAW | SockType::SOCK_DGRAM) => {
             file_pair!(UnixDatagramSocket::new_pair(nonblocking))
         }
-        _ => return_errno_with_message!(
-            Errno::EAFNOSUPPORT,
-            "creating a socket pair for this family is not supported"
-        ),
+        _ => {
+            return Err(errno!(
+                EAFNOSUPPORT,
+                "creating a socket pair for this family is not supported"
+            ));
+        }
     };
 
     let socket_fds = {
@@ -60,9 +62,7 @@ pub(super) fn sys_socketpair(
         } else {
             FdFlags::empty()
         };
-        let [fd_a, fd_b] = file_table
-            .unwrap()
-            .lock_and_insert_multiple([socket_a, socket_b], fd_flags)?;
+        let [fd_a, fd_b] = file_table.lock_and_insert_multiple([socket_a, socket_b], fd_flags)?;
         SocketFds(fd_a.into(), fd_b.into())
     };
     ctx.user_space().write_val(sv, &socket_fds)?;

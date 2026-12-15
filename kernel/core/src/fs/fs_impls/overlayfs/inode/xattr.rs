@@ -10,7 +10,8 @@
 //!
 //! Copy-up writes the source's xattrs onto the promoted object verbatim, under the same filter.
 //!
-//! Decoding and meaning live with each record's semantic owner.
+//! Decoding and meaning live with each record's semantic owner: [`super::redirect`] decodes the
+//! redirect value, and [`super::copyup::metacopy`] validates the metacopy record.
 
 #![short_vis_path::add(overlayfs)]
 
@@ -45,6 +46,10 @@ pub(in overlayfs) enum OverlayXattrType {
     Impure,
     /// The uuid record: the identifier of the mount instance that wrote this inode.
     Uuid,
+    /// The redirect record: the lower name or path this upper entry's content lives under.
+    Redirect,
+    /// The metacopy record: this upper entry carries metadata only, and its data stays below.
+    Metacopy,
 }
 
 impl OverlayXattrType {
@@ -56,11 +61,15 @@ impl OverlayXattrType {
             (XattrNamespace::Trusted, Self::Whiteout) => "trusted.overlay.whiteout",
             (XattrNamespace::Trusted, Self::Impure) => "trusted.overlay.impure",
             (XattrNamespace::Trusted, Self::Uuid) => "trusted.overlay.uuid",
+            (XattrNamespace::Trusted, Self::Redirect) => "trusted.overlay.redirect",
+            (XattrNamespace::Trusted, Self::Metacopy) => "trusted.overlay.metacopy",
             (XattrNamespace::User, Self::Origin) => "user.overlay.origin",
             (XattrNamespace::User, Self::Opaque) => "user.overlay.opaque",
             (XattrNamespace::User, Self::Whiteout) => "user.overlay.whiteout",
             (XattrNamespace::User, Self::Impure) => "user.overlay.impure",
             (XattrNamespace::User, Self::Uuid) => "user.overlay.uuid",
+            (XattrNamespace::User, Self::Redirect) => "user.overlay.redirect",
+            (XattrNamespace::User, Self::Metacopy) => "user.overlay.metacopy",
             _ => unreachable!("the mount stores only the trusted or user xattr namespace"),
         };
         XattrName::try_from_full_name(full_name)
@@ -69,12 +78,11 @@ impl OverlayXattrType {
 
     /// Returns the value a write stores when the write site supplies none.
     ///
-    /// The whiteout, opaque, and impure markers write `y`; origin and uuid always take the caller's
-    /// value instead.
+    /// The whiteout, opaque, and impure markers write `y`; the other records take the caller's value.
     fn default_value(&self) -> Option<&'static [u8]> {
         match self {
             Self::Opaque | Self::Whiteout | Self::Impure => Some(b"y"),
-            Self::Origin | Self::Uuid => None,
+            Self::Origin | Self::Uuid | Self::Redirect | Self::Metacopy => None,
         }
     }
 
@@ -86,12 +94,9 @@ impl OverlayXattrType {
         namespace: XattrNamespace,
         value: Option<&[u8]>,
     ) -> Result<()> {
-        let value = value.or(self.default_value()).ok_or_else(|| {
-            Error::with_message(
-                Errno::EINVAL,
-                "the overlay xattr type has no value to write",
-            )
-        })?;
+        let value = value
+            .or(self.default_value())
+            .ok_or_else(|| errno!(EINVAL, "the overlay xattr type has no value to write",))?;
         let name = self.construct_xattr_name(namespace);
         let mut value_reader = VmReader::from(value).to_fallible();
         real_dentry.inode().set_xattr(
@@ -121,6 +126,8 @@ impl OverlayXattrType {
         match self {
             Self::Opaque | Self::Impure => value == self.default_value().unwrap_or_default(),
             Self::Whiteout | Self::Origin | Self::Uuid => true,
+            Self::Redirect => unreachable!("the redirect record is decoded by read_redirect"),
+            Self::Metacopy => unreachable!("the metacopy record is validated by has_metacopy"),
         }
     }
 
@@ -149,6 +156,8 @@ impl OverlayXattrType {
             Self::Origin | Self::Uuid => {
                 unreachable!("the two owner-decoded records carry no marker value to call positive")
             }
+            Self::Redirect => unreachable!("the redirect record is decoded by read_redirect"),
+            Self::Metacopy => unreachable!("the metacopy record is validated by has_metacopy"),
         }
     }
 
@@ -171,9 +180,8 @@ impl OverlayInode {
     ) -> Result<usize> {
         let used_name = self.xattr_name_for_real(&name)?;
         // The `EINVAL` arm is unreachable: the infix is inserted inside the selected namespace.
-        let used = XattrName::try_from_full_name(&used_name).ok_or_else(|| {
-            Error::with_message(Errno::EINVAL, "invalid escaped overlay xattr name")
-        })?;
+        let used = XattrName::try_from_full_name(&used_name)
+            .ok_or_else(|| errno!(EINVAL, "invalid escaped overlay xattr name"))?;
         self.real_object()
             .real_inode()
             .get_xattr(used, value_writer)
@@ -187,10 +195,9 @@ impl OverlayInode {
         flags: XattrSetFlags,
     ) -> Result<()> {
         let used_name = self.xattr_name_for_real(&name)?;
-        let used = XattrName::try_from_full_name(&used_name).ok_or_else(|| {
-            Error::with_message(Errno::EINVAL, "invalid escaped overlay xattr name")
-        })?;
-        let upper = self.writable_real_object(self_dentry)?;
+        let used = XattrName::try_from_full_name(&used_name)
+            .ok_or_else(|| errno!(EINVAL, "invalid escaped overlay xattr name"))?;
+        let upper = self.writable_meta_object(self_dentry)?;
         upper
             .real_inode()
             .set_xattr(upper.dentry(), used, value_reader, flags)
@@ -198,10 +205,9 @@ impl OverlayInode {
 
     pub(super) fn remove_xattr_impl(&self, self_dentry: &Dentry, name: XattrName) -> Result<()> {
         let used_name = self.xattr_name_for_real(&name)?;
-        let used = XattrName::try_from_full_name(&used_name).ok_or_else(|| {
-            Error::with_message(Errno::EINVAL, "invalid escaped overlay xattr name")
-        })?;
-        let upper = self.writable_real_object(self_dentry)?;
+        let used = XattrName::try_from_full_name(&used_name)
+            .ok_or_else(|| errno!(EINVAL, "invalid escaped overlay xattr name"))?;
+        let upper = self.writable_meta_object(self_dentry)?;
         upper.real_inode().remove_xattr(upper.dentry(), used)
     }
 
@@ -239,10 +245,10 @@ impl OverlayInode {
             }
             // An entry that does not fit fails the call; earlier entries stay and none is split.
             if entry_len > list_writer.avail() {
-                return_errno_with_message!(
-                    Errno::ERANGE,
+                return Err(errno!(
+                    ERANGE,
                     "the xattr list buffer is too small for the presented list"
-                );
+                ));
             }
             list_writer.write_fallible(&mut VmReader::from(presented.as_slice()))?;
             list_writer.write_val(&0u8)?;
@@ -366,10 +372,10 @@ impl OverlayInode {
             return Ok(String::from(full_name));
         }
         if full_name.len() + ESCAPE_INFIX.len() > XATTR_NAME_MAX_LEN {
-            return_errno_with_message!(
-                Errno::EOPNOTSUPP,
+            return Err(errno!(
+                EOPNOTSUPP,
                 "the escaped overlay xattr name exceeds the xattr name length limit"
-            );
+            ));
         }
         let mut used_name = String::from(full_name);
         used_name.insert_str(selected_prefix.len(), ESCAPE_INFIX);
@@ -419,7 +425,7 @@ impl OverlayInode {
         name: &XattrName<'_>,
     ) -> Result<Vec<u8>> {
         let Some(reborrowed) = XattrName::try_from_full_name(name.full_name()) else {
-            return_errno_with_message!(Errno::EINVAL, "the xattr name is not a valid escaped name");
+            return Err(errno!(EINVAL, "the xattr name is not a valid escaped name"));
         };
         let mut probe = VmWriter::from(&mut [] as &mut [u8]).to_fallible();
         let value_len = source.get_xattr(reborrowed, &mut probe)?;

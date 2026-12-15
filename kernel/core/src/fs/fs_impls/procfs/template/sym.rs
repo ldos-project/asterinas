@@ -36,6 +36,7 @@ impl<S: ProcSymOps> ProcSym<S> {
                 procfs.alloc_id(),
                 mode,
                 BLOCK_SIZE,
+                sym.inode_size(),
                 procfs.sb().container_dev_id,
             );
             Common::new(metadata, Arc::downgrade(&fs))
@@ -55,7 +56,7 @@ impl<S: ProcSymOps + 'static> FileOps for ProcSym<S> {
         _writer: &mut VmWriter,
         _status_flags: StatusFlags,
     ) -> Result<usize> {
-        Err(Error::new(Errno::EPERM))
+        Err(errno!(EPERM))
     }
 
     fn write_at(
@@ -64,7 +65,7 @@ impl<S: ProcSymOps + 'static> FileOps for ProcSym<S> {
         _reader: &mut VmReader,
         _status_flags: StatusFlags,
     ) -> Result<usize> {
-        Err(Error::new(Errno::EPERM))
+        Err(errno!(EPERM))
     }
 }
 
@@ -93,7 +94,7 @@ impl<S: ProcSymOps + 'static> Inode for ProcSym<S> {
     }
 
     fn resize(&self, _self_dentry: &Dentry, _new_size: usize) -> Result<()> {
-        Err(Error::new(Errno::EPERM))
+        Err(errno!(EPERM))
     }
 
     fn type_(&self) -> InodeType {
@@ -107,7 +108,7 @@ impl<S: ProcSymOps + 'static> Inode for ProcSym<S> {
         _target: &str,
         _mode: InodeMode,
     ) -> Result<Arc<dyn Inode>> {
-        Err(Error::new(Errno::EINVAL))
+        Err(errno!(EINVAL))
     }
 
     fn read_link(&self) -> Result<SymbolicLink> {
@@ -116,6 +117,11 @@ impl<S: ProcSymOps + 'static> Inode for ProcSym<S> {
 }
 
 pub(crate) trait ProcSymOps: Sync + Send {
+    /// Returns the inode size reported by this symbolic link.
+    fn inode_size(&self) -> usize {
+        0
+    }
+
     /// Returns the thread whose credentials own this procfs inode.
     fn owner_thread(&self) -> Option<Arc<Thread>> {
         None

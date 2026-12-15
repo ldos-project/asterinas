@@ -17,6 +17,7 @@ use crate::{
         },
     },
     prelude::*,
+    vm::page_cache::ErrorRecord,
 };
 
 impl FileSystem for Ext2 {
@@ -27,9 +28,13 @@ impl FileSystem for Ext2 {
     fn sync(&self) -> Result<()> {
         self.sync_all()?;
         if self.block_device().sync()? != BioStatus::Complete {
-            return_errno_with_message!(Errno::EIO, "failed to flush block device");
+            return Err(errno!(EIO, "failed to flush block device"));
         }
         Ok(())
+    }
+
+    fn error_record(&self) -> Option<&ErrorRecord> {
+        Some(self.fs_error_record())
     }
 
     fn root_inode(&self) -> Arc<dyn Inode> {
@@ -59,6 +64,10 @@ impl FileSystem for Ext2 {
             flags: 0,
             container_dev_id: self.container_device_id(),
         }
+    }
+
+    fn max_name_len(&self) -> usize {
+        NAME_MAX
     }
 
     fn flags(&self) -> FsFlags {

@@ -13,11 +13,11 @@ pub(super) fn sys_sched_setattr(
     ctx: &Context,
 ) -> Result<SyscallReturn> {
     if addr == 0 {
-        return_errno_with_message!(Errno::EINVAL, "invalid user space address");
+        return Err(errno!(EINVAL, "invalid user space address"));
     }
     if flags != 0 {
         // Linux also has no support for any flags yet.
-        return_errno_with_message!(Errno::EINVAL, "invalid flags");
+        return Err(errno!(EINVAL, "invalid flags"));
     }
 
     let attr = read_linux_sched_attr_from_user(addr, ctx)?;
@@ -29,3 +29,37 @@ pub(super) fn sys_sched_setattr(
 
     Ok(SyscallReturn::Return(0))
 }
+<<<<<<< HEAD
+=======
+
+pub(super) fn update_sched_attr_with<T>(
+    tid: Tid,
+    ctx: &Context,
+    f: impl FnOnce(&SchedAttr) -> Result<T>,
+) -> Result<T> {
+    if tid.cast_signed() < 0 {
+        return Err(errno!(EINVAL, "all negative TIDs are not valid"));
+    }
+
+    if tid == 0 {
+        return f(ctx.thread.sched_attr());
+    }
+
+    let Some(thread) = pid_table::pid_table_mut().get_thread(tid) else {
+        return Err(errno!(ESRCH, "the target thread does not exist"));
+    };
+
+    let target = thread.as_posix_thread().unwrap();
+    let target_creds = target.credentials();
+    let caller_uid = ctx.posix_thread.credentials().euid();
+    if caller_uid != target_creds.ruid() && caller_uid != target_creds.euid() {
+        lsm_hooks::on_capable(lsm_hooks::CapableContext::new(
+            UserNamespace::get_init_singleton().as_ref(),
+            ctx.posix_thread,
+            CapSet::SYS_NICE,
+        ))?;
+    }
+
+    f(thread.sched_attr())
+}
+>>>>>>> upstream/main

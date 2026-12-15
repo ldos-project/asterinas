@@ -35,8 +35,13 @@ pub(crate) use namespace::{
 pub(crate) use pid_file::PidFile;
 pub use process::Process;
 pub(crate) use process::{
+<<<<<<< HEAD
     ExitCode, INIT_PROCESS_PID, JobControl, PauseProcGuard, Pgid, Pid, ProcessGroup,
     ReapedChildrenStats, Session, Sid, Terminal, broadcast_signal_async, enqueue_signal_async,
+=======
+    ExitCode, INIT_PROCESS_PID, JobControl, Pgid, Pid, ProcessGroup, ReapedChildrenStats, Session,
+    Sid, Terminal, broadcast_signal_async, enqueue_signal_async, enqueue_signal_async_if,
+>>>>>>> upstream/main
     spawn_init_process,
 };
 pub(crate) use process_filter::ProcessFilter;

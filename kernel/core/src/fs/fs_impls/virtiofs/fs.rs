@@ -22,6 +22,7 @@ use crate::{
         },
     },
     prelude::*,
+    vm::page_cache::ErrorRecord,
 };
 
 /// Filesystem magic reported for virtio-fs in `statfs`.
@@ -53,11 +54,11 @@ impl FsType for VirtioFsType {
     fn create(&self, fs_creation_ctx: &mut FsCreationCtx) -> Result<Arc<dyn FileSystem>> {
         let tag = fs_creation_ctx
             .source()
-            .ok_or_else(|| Error::with_message(Errno::EINVAL, "virtiofs source(tag) is required"))?
+            .ok_or_else(|| errno!(EINVAL, "virtiofs source(tag) is required"))?
             .to_string();
 
         let device = device::find_device_by_tag(&tag)
-            .ok_or_else(|| Error::with_message(Errno::ENODEV, "virtiofs device is not found"))?;
+            .ok_or_else(|| errno!(ENODEV, "virtiofs device is not found"))?;
 
         Ok(VirtioFs::new(device, tag)? as Arc<dyn FileSystem>)
     }
@@ -83,13 +84,15 @@ pub(super) struct VirtioFs {
     tag: String,
     session: Arc<FuseSession>,
     inode_cache: InodeCache,
+    /// Writeback errors shared by all inode page caches on this instance.
+    fs_error_record: Arc<ErrorRecord>,
     fs_event_subscriber_stats: FsEventSubscriberStats,
 }
 
 impl VirtioFs {
     fn new(device: Arc<FileSystemDevice>, tag: String) -> Result<Arc<Self>> {
-        let session = FuseSession::new(device)
-            .map_err(|_| Error::with_message(Errno::EIO, "virtiofs FUSE_INIT failed"))?;
+        let session =
+            FuseSession::new(device).map_err(|_| errno!(EIO, "virtiofs FUSE_INIT failed"))?;
 
         let anon_device_id =
             AnonDeviceId::acquire().expect("no device ID is available for virtiofs");
@@ -102,6 +105,7 @@ impl VirtioFs {
         let sb = SuperBlock::from((container_dev_id, statfs));
 
         let root_entry = session.do_fuse_op(FUSE_ROOT_ID, LookupOperation::new("."))?;
+        let fs_error_record = Arc::new(ErrorRecord::default());
 
         Ok(Arc::new_cyclic(|weak_fs| {
             let root = VirtioFsInode::new_root(
@@ -109,6 +113,7 @@ impl VirtioFs {
                 weak_fs.clone(),
                 container_dev_id,
                 session.bump_attr_version(),
+                &fs_error_record,
             );
             let inode_cache = InodeCache::new(&root);
 
@@ -118,6 +123,7 @@ impl VirtioFs {
                 tag,
                 session,
                 inode_cache,
+                fs_error_record,
                 fs_event_subscriber_stats: FsEventSubscriberStats::new(),
             }
         }))
@@ -125,6 +131,10 @@ impl VirtioFs {
 
     pub(super) fn session(&self) -> &Arc<FuseSession> {
         &self.session
+    }
+
+    pub(super) fn fs_error_record(&self) -> &Arc<ErrorRecord> {
+        &self.fs_error_record
     }
 
     /// Returns the device ID of this virtio-fs mount.
@@ -192,6 +202,10 @@ impl FileSystem for VirtioFs {
 
     fn sb(&self) -> SuperBlock {
         self.sb.clone()
+    }
+
+    fn max_name_len(&self) -> usize {
+        self.sb.namelen
     }
 
     fn fs_event_subscriber_stats(&self) -> &FsEventSubscriberStats {
