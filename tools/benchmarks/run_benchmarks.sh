@@ -30,6 +30,7 @@ tools/howdone/howdone -- \
     -W .github/workflows/benchmark_x86.yml \
     -j Benchmarks \
     -P ubuntu-latest=catthehacker/ubuntu:act-latest \
+    --rm \
     --bind \
     --pull=false \
     --log-prefix-job-id \

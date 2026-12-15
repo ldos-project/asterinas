@@ -11,6 +11,7 @@
 
 set -e
 
+# Paths for act and other dependencies
 export PATH="$HOME/.nix-profile/bin:$HOME/.local/bin:/usr/local/bin:$PATH"
 
 cd "$(dirname "$(readlink -f "$0")")/../.."
@@ -21,6 +22,12 @@ BRANCH="${BENCH_BRANCH:-main}"
 git checkout --quiet "$BRANCH"
 git pull --ff-only --quiet origin "$BRANCH"
 echo "=== $BRANCH at $(git rev-parse --short HEAD)"
+
+# Force disk and initramfs image rebuilds
+docker run --rm \
+    -v "$PWD":/root/asterinas -w /root/asterinas \
+    "ldosproject/asterinas:$(cat DOCKER_IMAGE_VERSION)" \
+    make -C test/initramfs clean
 
 tools/benchmarks/run_benchmarks.sh
 
