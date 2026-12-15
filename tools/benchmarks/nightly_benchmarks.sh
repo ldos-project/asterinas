@@ -22,6 +22,11 @@ git checkout --quiet "$BRANCH"
 git pull --ff-only --quiet origin "$BRANCH"
 echo "=== $BRANCH at $(git rev-parse --short HEAD)"
 
+docker run --rm \
+    -v "$PWD":/root/asterinas -w /root/asterinas \
+    "ldosproject/asterinas:$(cat DOCKER_IMAGE_VERSION)" \
+    make -C test/initramfs clean
+
 tools/benchmarks/run_benchmarks.sh
 
 tools/benchmarks/upload_benchmarks.sh
