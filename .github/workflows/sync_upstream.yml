@@ -59,6 +59,8 @@ env:
   GH_REPO: ${{ github.repository }}
   DRY_RUN: ${{ inputs.dry_run == true }}
   UPSTREAM_COMMIT: ${{ inputs.upstream_commit }}
+  # Mergiraf: syntax-aware conflict solver, run on the committed conflicts (see "Resolve conflicts with mergiraf").
+  MERGIRAF_VERSION: 0.18.0
 
 jobs:
   sync:
@@ -98,6 +100,24 @@ jobs:
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Cache mergiraf
+        id: mergiraf-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/mergiraf
+          key: mergiraf-${{ runner.os }}-${{ env.MERGIRAF_VERSION }}
+
+      - name: Install mergiraf
+        if: steps.mergiraf-cache.outputs.cache-hit != 'true'
+        run: cargo install --locked mergiraf --version "$MERGIRAF_VERSION"
+
+      - name: Set up mergiraf and conflict style
+        run: |
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          "$HOME/.cargo/bin/mergiraf" --version
+          # mergiraf solve needs the merge base in each hunk (diff3 markers).
+          git config merge.conflictstyle diff3
 
       - name: Report divergence
         run: |
@@ -167,68 +187,46 @@ jobs:
               echo "### Upstream sync: conflicts (\`${base:0:9}..${new:0:9}\`)"
               echo "$(git rev-list --count HEAD..upstream/main) upstream commits; merge needs manual resolution."
               echo
-              echo "Conflicted files:"
+              echo "Files that conflicted in the merge:"
               echo '```'
               cat "$RUNNER_TEMP/conflicts.txt"
               echo '```'
-            } >> "$GITHUB_STEP_SUMMARY"
-            echo "::warning::Upstream merge has conflicts; a draft PR with conflict markers will be created."
-          else
-            echo "status=clean" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Commit merge
-        if: steps.merge.outputs.status == 'clean' || steps.merge.outputs.status == 'conflict'
-        run: |
-          msg="Merge upstream commits ${{ steps.merge.outputs.range }}"
-          if [ "${{ steps.merge.outputs.status }}" = "conflict" ]; then
-            msg="$msg (with unresolved conflicts)"
-            git add -A   # commits conflict markers as-is
-          fi
-          git commit -q -m "$msg"
-          git log --oneline -1
-
-      - name: Push and open/update PR
-        if: (steps.merge.outputs.status == 'clean' || steps.merge.outputs.status == 'conflict') && env.DRY_RUN != 'true'
-        run: |
-          git push --force origin "HEAD:refs/heads/$SYNC_BRANCH"
-
-          status="${{ steps.merge.outputs.status }}"
-          ours="${{ steps.merge.outputs.ours }}"
-          theirs="${{ steps.merge.outputs.theirs }}"
-          {
-            echo "Automated nightly merge of [asterinas/asterinas](https://github.com/asterinas/asterinas) \`main\` (\`${{ steps.merge.outputs.range }}\`)."
-            echo
-            if [ "$status" = "clean" ]; then
-              echo "The merge was conflict-free after rewriting Docker image refs with \`tools/merge-tool/resolve_image_conflicts.py\`."
-            else
-              echo "> [!WARNING]"
-              echo "> **This merge has conflicts.** The conflict markers are committed as-is on this branch (draft PR; CI is expected to fail)."
-              echo
-              echo "Conflicted files:"
+              if [ -s "$RUNNER_TEMP/mergiraf-solved.txt" ]; then
+                echo "The first commit on this branch is the merge with git's raw conflicts. A second commit, \"Resolve conflicts with mergiraf\", holds mergiraf's automatic resolutions; review it. Files mergiraf fully resolved:"
+                echo '```'
+                cat "$RUNNER_TEMP/mergiraf-solved.txt"
+                echo '```'
+              fi
+              echo "Still conflicted after mergiraf:"
               echo '```'
-              cat "$RUNNER_TEMP/conflicts.txt"
+              cat "$RUNNER_TEMP/remaining-conflicts.txt"
               echo '```'
+              echo "To resolve the rest, check out this branch (it keeps mergiraf's commit), fix the remaining markers, and push a normal commit on top (no force push needed):"
+              echo '```sh'
+              echo "git fetch origin $SYNC_BRANCH"
+              echo "git switch -c resolve-upstream-sync origin/$SYNC_BRANCH"
+              echo "# edit the files listed above, then:"
+              echo "git commit -am 'Resolve remaining upstream merge conflicts'"
+              echo "git push origin HEAD:$SYNC_BRANCH"
+              echo '```'
+              echo "<details><summary>Recreate git's raw 3-way (diff3) conflict instead, without mergiraf</summary>"
               echo
-              echo "To recreate the 3-way (diff3) conflict locally, with base, ours and theirs shown in each hunk:"
               echo '```sh'
               echo "git remote add upstream $UPSTREAM_URL   # if not already added"
-              echo "git fetch origin main $SYNC_BRANCH"
+              echo "git fetch origin main"
               echo "git fetch upstream main"
-              echo "git switch -c resolve-upstream-sync $ours"
+              echo "git switch -c recreate-upstream-sync $ours"
               echo "git -c merge.conflictstyle=diff3 merge --no-ff --no-commit $theirs"
               echo "python3 tools/merge-tool/resolve_image_conflicts.py   # rewrite Docker image refs, as the workflow does"
               echo '```'
-              echo "Resolve the markers and \`git commit\` (this completes the merge). Then replace the marker commit on this PR's branch:"
-              echo '```sh'
-              echo "git push --force-with-lease origin HEAD:$SYNC_BRANCH"
-              echo '```'
+              echo "Use this only to inspect the original conflict. Do not force-push it to this branch: that would discard mergiraf's commit."
+              echo "</details>"
               echo "Once a person has pushed to this branch, the nightly sync stops touching it and creates no new PR until this one is merged or closed."
             fi
             echo
-            echo "<details><summary>Upstream commits ($(git rev-list --count HEAD^1..HEAD^2))</summary>"
+            echo "<details><summary>Upstream commits ($(git rev-list --count ${{ steps.commit.outputs.merge_sha }}^1..${{ steps.commit.outputs.merge_sha }}^2))</summary>"
             echo
-            git log --format='- %h %s' HEAD^1..HEAD^2 | head -200
+            git log --format='- %h %s' ${{ steps.commit.outputs.merge_sha }}^1..${{ steps.commit.outputs.merge_sha }}^2 | head -200
             echo
             echo "</details>"
             echo
