@@ -1,8 +1,9 @@
 name: Sync upstream
 
 # Every night, try to merge asterinas/asterinas main into our main. If the merge
-# is clean (after rewriting Docker image refs) and no upstream asterinas/* image
-# is referenced, push it to a rolling branch and open/update a DRAFT PR to main.
+# is clean (after rewriting Docker image refs), push it to a rolling branch and
+# open/update a DRAFT PR to main. The "Check licenses" PR workflow
+# flags any leftover upstream asterinas/* image.
 # If the merge conflicts, commit the conflict markers as-is and open a DRAFT PR whose
 # body lists the conflicted files and a command to recreate the 3-way diff locally.
 # If that PR is still open and a human has pushed commits to the sync branch, the
@@ -19,10 +20,13 @@ on:
         description: 'Attempt the merge but do not push or open a PR'
         type: boolean
         default: false
+      upstream_commit:
+        description: 'Test only: merge this upstream commit (SHA, branch or tag) instead of upstream main. Leave empty for normal syncs.'
+        type: string
+        default: ''
 
-permissions:
-  contents: write
-  pull-requests: write
+# All git and gh operations use UPSTREAM_SYNC_TOKEN (see below), not the built-in GITHUB_TOKEN.
+permissions: {}
 
 concurrency:
   group: sync-upstream
@@ -31,53 +35,69 @@ concurrency:
 env:
   UPSTREAM_URL: https://github.com/asterinas/asterinas.git
   SYNC_BRANCH: upstream-sync/nightly
-  # A PAT or GitHub App token is needed to push merges that touch
-  # .github/workflows/* and for the PR to trigger CI. Falls back to GITHUB_TOKEN.
-  GH_TOKEN: ${{ secrets.UPSTREAM_SYNC_TOKEN || github.token }}
+  # UPSTREAM_SYNC_TOKEN is a personal access token (PAT) stored as a repository secret.
+  #
+  # To create or rotate the token (needs admin access to the repo's secrets):
+  #   1. Sign in as the account the sync should act as (a person or a dedicated bot
+  #      account; commits are authored by github-actions[bot] either way, but the PR is
+  #      opened by this account). The account needs write access to this repo.
+  #   2. GitHub > Settings > Developer settings > Personal access tokens >
+  #      Fine-grained tokens > Generate new token.
+  #   3. Resource owner: the user or org that owns this repo. Repository access: "Only
+  #      select repositories" > this repo only. Set an expiration and note it so the
+  #      token can be rotated before it lapses.
+  #   4. Repository permissions (everything else stays "No access"):
+  #        Contents:       Read and write   (push the sync branch)
+  #        Pull requests:  Read and write   (list, create and edit the draft PR)
+  #        Workflows:      Read and write   (push merges that change .github/workflows/*)
+  #        Metadata:       Read-only        (added automatically)
+  #   5. In this repo: Settings > Secrets and variables > Actions > New repository
+  #      secret, name it UPSTREAM_SYNC_TOKEN, and paste the token.
+  #   6. Verify with Actions > Sync upstream > Run workflow, with dry_run enabled.
+  GH_TOKEN: ${{ secrets.UPSTREAM_SYNC_TOKEN }}
   # Pin gh to this repo; otherwise it may pick the `upstream` remote / fork parent as the PR base.
   GH_REPO: ${{ github.repository }}
   DRY_RUN: ${{ inputs.dry_run == true }}
-  HAS_SYNC_TOKEN: ${{ secrets.UPSTREAM_SYNC_TOKEN != '' }}
+  UPSTREAM_COMMIT: ${{ inputs.upstream_commit }}
 
 jobs:
   sync:
     runs-on: ubuntu-latest
     steps:
+      - name: Require UPSTREAM_SYNC_TOKEN
+        # actions/checkout falls back to GITHUB_TOKEN when given an empty token, so fail early.
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::UPSTREAM_SYNC_TOKEN is not set. See the comment on GH_TOKEN in this workflow for how to create it."
+            exit 1
+          fi
+
       - uses: actions/checkout@v4
         with:
           ref: main
           fetch-depth: 0
-          token: ${{ secrets.UPSTREAM_SYNC_TOKEN || github.token }}
-
-      - name: DEBUG token and repo access (temporary)
-        run: |
-          echo "HAS_SYNC_TOKEN=$HAS_SYNC_TOKEN"
-          echo "--- who the token is"
-          gh api user --jq .login || echo "token cannot read /user"
-          echo "--- permissions on this repo"
-          gh api "repos/$GITHUB_REPOSITORY" --jq .permissions || echo "token cannot see repo"
-          echo "--- token scopes (classic PAT only)"
-          gh api -i user 2>&1 | grep -i '^x-oauth-scopes' || echo "no x-oauth-scopes header (fine-grained token or GITHUB_TOKEN)"
-          echo "--- remotes"
-          git remote -v | sed -E 's#//[^@/]*@#//***@#'
+          token: ${{ secrets.UPSTREAM_SYNC_TOKEN }}
 
       - name: Load merge tools from this workflow's commit
         # Use the scripts that ship with this workflow, even when main doesn't have them yet.
         run: |
           mkdir -p "$RUNNER_TEMP/merge-tool"
-          for f in resolve_image_conflicts.py check_image_refs.py; do
-            git show "$GITHUB_SHA:tools/merge-tool/$f" > "$RUNNER_TEMP/merge-tool/$f"
-          done
+          git show "$GITHUB_SHA:tools/merge-tool/resolve_image_conflicts.py" > "$RUNNER_TEMP/merge-tool/resolve_image_conflicts.py"
 
       - name: Fetch upstream
         run: |
           git remote add upstream "$UPSTREAM_URL"
           git fetch upstream main
+          if [ -n "$UPSTREAM_COMMIT" ]; then
+            # Test override: point upstream/main at the requested commit so every later
+            # step (divergence report, merge, PR body) uses it.
+            git fetch upstream "$UPSTREAM_COMMIT"
+            git update-ref refs/remotes/upstream/main "$(git rev-parse --verify FETCH_HEAD^{commit})"
+            echo "::warning::Testing with upstream commit $UPSTREAM_COMMIT instead of upstream main ($(git rev-parse --short upstream/main))."
+            echo "### Using upstream commit \`$UPSTREAM_COMMIT\` (\`$(git rev-parse --short upstream/main)\`) instead of upstream main" >> "$GITHUB_STEP_SUMMARY"
+          fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          if [ "$HAS_SYNC_TOKEN" != "true" ]; then
-            echo "::warning::UPSTREAM_SYNC_TOKEN is not set; using GITHUB_TOKEN. Pushing upstream workflow changes will fail and the PR will not trigger CI."
-          fi
 
       - name: Report divergence
         run: |
@@ -157,22 +177,12 @@ jobs:
             echo "status=clean" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Check Docker image references
-        if: steps.merge.outputs.status == 'clean'
-        run: python3 "$RUNNER_TEMP/merge-tool/check_image_refs.py"
-
       - name: Commit merge
         if: steps.merge.outputs.status == 'clean' || steps.merge.outputs.status == 'conflict'
         run: |
-          set -x   # TEMP debug: echo every command
           msg="Merge upstream commits ${{ steps.merge.outputs.range }}"
           if [ "${{ steps.merge.outputs.status }}" = "conflict" ]; then
             msg="$msg (with unresolved conflicts)"
-            # Re-apply the image rewrite (idempotent) so nothing is committed un-rewritten,
-            # then record any leftover upstream image refs for the PR body.
-            python3 "$RUNNER_TEMP/merge-tool/resolve_image_conflicts.py" --no-stage > /dev/null
-            python3 "$RUNNER_TEMP/merge-tool/check_image_refs.py" > "$RUNNER_TEMP/image-check.log" 2>&1 \
-              && echo "No leftover upstream image refs." > "$RUNNER_TEMP/image-check.log" || true
             git add -A   # commits conflict markers as-is
           fi
           git commit -q -m "$msg"
@@ -180,11 +190,7 @@ jobs:
 
       - name: Push and open/update PR
         if: (steps.merge.outputs.status == 'clean' || steps.merge.outputs.status == 'conflict') && env.DRY_RUN != 'true'
-        env:
-          GIT_TRACE: '1'              # TEMP debug
-          GIT_CURL_VERBOSE: '1'       # TEMP debug (Authorization header is masked by Actions)
         run: |
-          set -x   # TEMP debug: echo every command
           git push --force origin "HEAD:refs/heads/$SYNC_BRANCH"
 
           status="${{ steps.merge.outputs.status }}"
@@ -194,7 +200,7 @@ jobs:
             echo "Automated nightly merge of [asterinas/asterinas](https://github.com/asterinas/asterinas) \`main\` (\`${{ steps.merge.outputs.range }}\`)."
             echo
             if [ "$status" = "clean" ]; then
-              echo "The merge was conflict-free after rewriting Docker image refs with \`tools/merge-tool/resolve_image_conflicts.py\`, and \`tools/merge-tool/check_image_refs.py\` found no upstream \`asterinas/*\` images."
+              echo "The merge was conflict-free after rewriting Docker image refs with \`tools/merge-tool/resolve_image_conflicts.py\`."
             else
               echo "> [!WARNING]"
               echo "> **This merge has conflicts.** The conflict markers are committed as-is on this branch (draft PR; CI is expected to fail)."
@@ -213,13 +219,6 @@ jobs:
               echo "git -c merge.conflictstyle=diff3 merge --no-ff --no-commit $theirs"
               echo "python3 tools/merge-tool/resolve_image_conflicts.py   # rewrite Docker image refs, as the workflow does"
               echo '```'
-              echo "<details><summary>Docker image ref check (check_image_refs.py)</summary>"
-              echo
-              echo '```'
-              cat "$RUNNER_TEMP/image-check.log"
-              echo '```'
-              echo "</details>"
-              echo
               echo "Resolve the markers and \`git commit\` (this completes the merge). Then replace the marker commit on this PR's branch:"
               echo '```sh'
               echo "git push --force-with-lease origin HEAD:$SYNC_BRANCH"
@@ -240,10 +239,6 @@ jobs:
             echo '```'
             echo "</details>"
           } > "$RUNNER_TEMP/pr-body.md"
-
-          # TEMP debug: which repo would gh pick on its own, vs. with GH_REPO pinned?
-          echo "gh default repo (GH_REPO unset): $(env -u GH_REPO gh repo view --json nameWithOwner -q .nameWithOwner 2>&1)"
-          echo "gh repo with GH_REPO=$GH_REPO: $(gh repo view --json nameWithOwner -q .nameWithOwner 2>&1)"
 
           title="Merge upstream commits ${{ steps.merge.outputs.range }}"
           pr=$(gh pr list --head "$SYNC_BRANCH" --base main --state open --json number -q '.[0].number')

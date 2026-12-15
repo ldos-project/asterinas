@@ -13,3 +13,10 @@ jobs:
     - name: Check License
       # Check license lines of each file in this repository.
       uses: apache/skywalking-eyes@v0.5.0
+  check-image-refs:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+    - name: Check Docker image references
+      # Fail if the tree references an upstream asterinas/* image or a stale ldosproject/* tag.
+      run: python3 tools/merge-tool/check_image_refs.py
