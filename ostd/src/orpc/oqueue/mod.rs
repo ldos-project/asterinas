@@ -214,10 +214,16 @@ pub trait OQueueBase<D: ElementDescriptor + 'static> {
         U: Copy + Send + 'static;
 
     /// Attach a strong observer to the OQueue by calling a strong observer function with each
-    /// value. It runs in the producer context.
+    /// value.
     ///
     /// Note: This is different from [`StrongObserver::strong_observe_inline`] because this
     /// observes the entire message without requiring a filter.
+    ///
+    ///  ## WARNING
+    ///
+    /// `f` **must** be fast and non-blocking. It will be run on the producers thread. It may not
+    /// contain references to OQueues or handles related to the OQueue it is used to project (doing
+    /// so will cause deadlocks during some detach operations).
     fn attach_inline_strong_observer(
         &self,
         f: impl for<'a> Fn(&'a D::Element<'a>) + Send + 'static,
@@ -880,7 +886,9 @@ impl<U: Copy + Send + 'static> StrongObserver<U> {
     ///
     ///  ## WARNING
     ///
-    /// `f` **must** be fast and non-blocking. It will be run on the producers thread.
+    /// `f` **must** be fast and non-blocking. It will be run on the producers thread. It may not
+    /// contain references to OQueues or handles related to the OQueue it is used to project (doing
+    /// so will cause deadlocks during some detach operations).
     pub fn strong_observe_inline(
         mut self,
         f: impl Fn(&U) + Send + 'static,
