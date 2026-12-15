@@ -50,6 +50,7 @@ RUN make defconfig && \
     scripts/config --enable MD_RAID1 && \
     scripts/config --enable FUSE_FS && \
     scripts/config --enable VIRTIO_FS && \
+    scripts/config --enable BLK_DEV_NVME && \
     make olddefconfig
 
 # KCFLAGS=-Wno-array-bounds is needed because of a problem in a random network driver which causes a
