@@ -38,7 +38,7 @@ impl<D: ElementDescriptor, U> Projection<D, U> {
     /// Create a projection which extracts a value from the message.
     ///
     /// This function **must** be fast and side-effect free. It is called on the publication path
-    /// for any OQueue it is used to observer.
+    /// for any OQueue it is used to observer. It may not contain references to OQueues or handles.
     pub fn new(extractor: impl for<'a> Fn(&D::Element<'a>) -> U + Sync + Send + 'static) -> Self {
         Self {
             extractor: Arc::new(move |v| Some(extractor(v))),
@@ -48,7 +48,7 @@ impl<D: ElementDescriptor, U> Projection<D, U> {
     /// Create a projection which extracts a value from the message or discards it.
     ///
     /// This function **must** be fast and side-effect free. It is called on the publication path
-    /// for any OQueue it is used to observer.
+    /// for any OQueue it is used to observer. It may not contain references to OQueues or handles.
     pub fn new_filter(
         extractor: impl for<'a> Fn(&D::Element<'a>) -> Option<U> + Sync + Send + 'static,
     ) -> Self {
