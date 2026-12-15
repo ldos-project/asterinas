@@ -29,7 +29,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libelf-dev \
     bison
 
+<<<<<<< HEAD
 WORKDIR /tmp
+=======
+RUN install-aster-nix-pkg vdso /root/linux_vdso
+>>>>>>> upstream/main
 
 RUN wget https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.2.10.tar.xz && \
     echo "57c562c3cd2753f232549cab05c8ad770ed848ae86401619c7581bdffaeea4fe  linux-6.2.10.tar.xz" | sha256sum -c -

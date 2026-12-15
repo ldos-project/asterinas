@@ -10,10 +10,7 @@ use aster_block::SECTOR_SIZE;
 use aster_util::slot_vec::SlotVec;
 use device_id::DeviceId;
 use hashbrown::HashMap;
-use ostd::{
-    mm::VmIo,
-    sync::{PreemptDisabled, RwLockWriteGuard},
-};
+use ostd::{mm::VmIo, sync::RwMutexWriteGuard};
 
 use super::{memfd::MemfdInode, xattr::RamXattr, *};
 use crate::{
@@ -37,6 +34,7 @@ use crate::{
     prelude::*,
     process::{Gid, Uid},
     time::clocks::RealTimeCoarseClock,
+    util::ReadWithLen,
     vm::page_cache::{PageCache, Vmo},
 };
 
@@ -78,7 +76,7 @@ impl RamFs {
             sb,
             root: Arc::new_cyclic(|weak_root| RamInode {
                 inner: Inner::new_dir(weak_root.clone(), weak_root.clone()),
-                metadata: SpinLock::new(InodeMeta::new_dir(
+                metadata: Mutex::new(InodeMeta::new_dir(
                     mkmod!(a+rx, u+w),
                     Uid::new_root(),
                     Gid::new_root(),
@@ -89,7 +87,6 @@ impl RamFs {
                 this: weak_root.clone(),
                 fs: weak_fs.clone(),
                 container_dev_id: root_dev_id,
-                hard_linkability: HardLinkability::Linkable,
                 extension: Extension::new(),
                 to_be_revalidated: false,
                 xattr: RamXattr::new(),
@@ -128,6 +125,10 @@ impl FileSystem for RamFs {
         self.sb.clone()
     }
 
+    fn max_name_len(&self) -> usize {
+        self.sb.namelen
+    }
+
     fn fs_event_subscriber_stats(&self) -> &FsEventSubscriberStats {
         &self.fs_event_subscriber_stats
     }
@@ -138,7 +139,7 @@ pub(in crate::fs::fs_impls) struct RamInode {
     /// Inode inner specifics
     inner: Inner,
     /// Inode metadata
-    metadata: SpinLock<InodeMeta>,
+    metadata: Mutex<InodeMeta>,
     /// Inode number
     ino: u64,
     /// Type of the inode
@@ -154,11 +155,6 @@ pub(in crate::fs::fs_impls) struct RamInode {
     /// Detached inodes such as `memfd` store it directly
     /// because they do not have a valid fs reference.
     container_dev_id: DeviceId,
-    /// Hard linkability.
-    ///
-    /// All inodes except temporary files are set to linkable
-    /// Linkability of temporary files is specified via [`RamInode::create_tmpfile`]
-    hard_linkability: HardLinkability,
     /// Extensions
     extension: Extension,
     /// Whether this inode should be revalidated during VFS path lookup.
@@ -173,9 +169,9 @@ pub(in crate::fs::fs_impls) struct RamInode {
 
 /// Inode inner specifics.
 enum Inner {
-    Dir(RwLock<DirEntry>),
+    Dir(RwMutex<DirEntry>),
     File(Mutex<PageCache>),
-    SymLink(SpinLock<String>),
+    SymLink(Mutex<String>),
     BlockDevice(u64),
     CharDevice(u64),
     Socket,
@@ -195,7 +191,7 @@ impl ToBeRevalidated {
 
 impl Inner {
     pub(self) fn new_dir(this: Weak<RamInode>, parent: Weak<RamInode>) -> Self {
-        Self::Dir(RwLock::new(DirEntry::new(this, parent)))
+        Self::Dir(RwMutex::new(DirEntry::new(this, parent)))
     }
 
     pub(self) fn new_file() -> Self {
@@ -203,7 +199,7 @@ impl Inner {
     }
 
     pub(self) fn new_symlink(target: &str) -> Self {
-        Self::SymLink(SpinLock::new(String::from(target)))
+        Self::SymLink(Mutex::new(String::from(target)))
     }
 
     pub(self) fn new_block_device(dev_id: u64) -> Self {
@@ -226,7 +222,7 @@ impl Inner {
         Self::File(Mutex::new(PageCache::new_anon(0).unwrap()))
     }
 
-    fn as_direntry(&self) -> Option<&RwLock<DirEntry>> {
+    fn as_direntry(&self) -> Option<&RwMutex<DirEntry>> {
         match self {
             Self::Dir(dir_entry) => Some(dir_entry),
             _ => None,
@@ -240,7 +236,7 @@ impl Inner {
         }
     }
 
-    fn as_symlink(&self) -> Option<&SpinLock<String>> {
+    fn as_symlink(&self) -> Option<&Mutex<String>> {
         match self {
             Self::SymLink(link) => Some(link),
             _ => None,
@@ -270,18 +266,14 @@ impl Inner {
         match self {
             Self::BlockDevice(device_id) | Self::CharDevice(device_id) => {
                 let Some(device_id) = DeviceId::from_encoded_u64(*device_id) else {
-                    return Some(Err(Error::with_message(
-                        Errno::ENODEV,
-                        "the device ID is invalid",
-                    )));
+                    return Some(Err(errno!(ENODEV, "the device ID is invalid",)));
                 };
 
                 let device_type = self.device_type().unwrap();
                 let Some(device) = device::lookup(device_type, device_id) else {
-                    return Some(Err(Error::with_message(
-                        Errno::ENODEV,
-                        "the required device ID does not exist",
-                    )));
+                    return Some(Err(
+                        errno!(ENODEV, "the required device ID does not exist",),
+                    ));
                 };
 
                 Some(device.open())
@@ -302,6 +294,11 @@ struct InodeMeta {
     ctime: Duration,
     mode: InodeMode,
     nlinks: usize,
+    /// Whether the inode may get a hard link while it has none.
+    ///
+    /// This is true only for a temporary file that was created hard-linkable
+    /// and has not been linked yet.
+    linkable_without_links: bool,
     uid: Uid,
     gid: Gid,
 }
@@ -317,6 +314,7 @@ impl InodeMeta {
             ctime: now,
             mode,
             nlinks: 1,
+            linkable_without_links: false,
             uid,
             gid,
         }
@@ -332,14 +330,21 @@ impl InodeMeta {
             ctime: now,
             mode,
             nlinks: NUM_SPECIAL_ENTRIES,
+            linkable_without_links: false,
             uid,
             gid,
         }
     }
 
-    pub(crate) fn new_tmpfile(mode: InodeMode, uid: Uid, gid: Gid) -> Self {
+    pub(crate) fn new_tmpfile(
+        mode: InodeMode,
+        uid: Uid,
+        gid: Gid,
+        hard_linkability: HardLinkability,
+    ) -> Self {
         let mut meta = Self::new(mode, uid, gid);
         meta.nlinks = 0;
+        meta.linkable_without_links = hard_linkability == HardLinkability::Linkable;
         meta
     }
 
@@ -379,6 +384,18 @@ impl InodeMeta {
 
     pub(crate) fn inc_nlinks(&mut self) {
         self.nlinks += 1;
+    }
+
+    /// Increments the link count for a new hard link to the inode.
+    ///
+    /// Fails with `ENOENT` if the inode has no links and may not get one.
+    pub(crate) fn check_and_inc_nlinks(&mut self) -> Result<()> {
+        if self.nlinks == 0 && !self.linkable_without_links {
+            return Err(errno!(ENOENT, "the inode has no links"));
+        }
+        self.linkable_without_links = false;
+        self.inc_nlinks();
+        Ok(())
     }
 
     pub(crate) fn dec_nlinks(&mut self) {
@@ -437,6 +454,16 @@ impl DirEntry {
                 .unwrap();
             Some((idx + NUM_SPECIAL_ENTRIES, target_inode))
         }
+    }
+
+    /// Checks that the entry `child_name` refers to `child`,
+    /// or that there is no entry `child_name` if `child` is `None`.
+    fn validate_child(&self, child_name: &str, child: Option<&RamInode>) -> Result<()> {
+        let current_ino = self.get_entry(child_name).map(|(_, inode)| inode.ino);
+        if current_ino != child.map(|child| child.ino) {
+            return Err(errno!(ENOENT, "the entry has changed"));
+        }
+        Ok(())
     }
 
     fn append_entry(&mut self, name: &str, inode: Arc<RamInode>) -> usize {
@@ -532,14 +559,13 @@ impl RamInode {
     ) -> Arc<Self> {
         Arc::new_cyclic(|weak_self| RamInode {
             inner: Inner::new_dir(weak_self.clone(), parent.clone()),
-            metadata: SpinLock::new(InodeMeta::new_dir(mode, uid, gid)),
+            metadata: Mutex::new(InodeMeta::new_dir(mode, uid, gid)),
             ino: fs.alloc_id(),
             typ: InodeType::Dir,
             dir_revalidation_policy: fs.revalidation_policy,
             this: weak_self.clone(),
             fs: Arc::downgrade(fs),
             container_dev_id: fs.sb.container_dev_id,
-            hard_linkability: HardLinkability::Linkable,
             extension: Extension::new(),
             to_be_revalidated: to_be_revalidated.as_bool(),
             xattr: RamXattr::new(),
@@ -555,14 +581,13 @@ impl RamInode {
     ) -> Arc<Self> {
         Arc::new_cyclic(|weak_self| RamInode {
             inner: Inner::new_file(),
-            metadata: SpinLock::new(InodeMeta::new(mode, uid, gid)),
+            metadata: Mutex::new(InodeMeta::new(mode, uid, gid)),
             ino: fs.alloc_id(),
             typ: InodeType::File,
             dir_revalidation_policy: RevalidationPolicy::empty(),
             this: weak_self.clone(),
             fs: Arc::downgrade(fs),
             container_dev_id: fs.sb.container_dev_id,
-            hard_linkability: HardLinkability::Linkable,
             extension: Extension::new(),
             to_be_revalidated: to_be_revalidated.as_bool(),
             xattr: RamXattr::new(),
@@ -579,14 +604,13 @@ impl RamInode {
     ) -> Arc<Self> {
         Arc::new_cyclic(|weak_self| RamInode {
             inner: Inner::new_file(),
-            metadata: SpinLock::new(InodeMeta::new_tmpfile(mode, uid, gid)),
+            metadata: Mutex::new(InodeMeta::new_tmpfile(mode, uid, gid, hard_linkability)),
             ino: fs.alloc_id(),
             typ: InodeType::File,
             dir_revalidation_policy: RevalidationPolicy::empty(),
             this: weak_self.clone(),
             fs: Arc::downgrade(fs),
             container_dev_id: fs.sb.container_dev_id,
-            hard_linkability,
             extension: Extension::new(),
             to_be_revalidated: to_be_revalidated.as_bool(),
             xattr: RamXattr::new(),
@@ -603,14 +627,13 @@ impl RamInode {
     ) -> Self {
         Self {
             inner: Inner::new_file_in_memfd(),
-            metadata: SpinLock::new(InodeMeta::new(mode, uid, gid)),
+            metadata: Mutex::new(InodeMeta::new(mode, uid, gid)),
             ino: weak_self.as_ptr() as u64,
             typ: InodeType::File,
             dir_revalidation_policy: RevalidationPolicy::empty(),
             this: Weak::new(),
             fs: Weak::new(),
             container_dev_id: dev_id,
-            hard_linkability: HardLinkability::Linkable,
             extension: Extension::new(),
             to_be_revalidated: false,
             xattr: RamXattr::new(),
@@ -627,7 +650,7 @@ impl RamInode {
     ) -> Arc<Self> {
         Arc::new_cyclic(|weak_self| RamInode {
             inner: Inner::new_symlink(target),
-            metadata: SpinLock::new({
+            metadata: Mutex::new({
                 let mut metadata = InodeMeta::new(mode, uid, gid);
                 metadata.size = target.len();
                 metadata
@@ -638,7 +661,6 @@ impl RamInode {
             this: weak_self.clone(),
             fs: Arc::downgrade(fs),
             container_dev_id: fs.sb.container_dev_id,
-            hard_linkability: HardLinkability::Linkable,
             extension: Extension::new(),
             to_be_revalidated: to_be_revalidated.as_bool(),
             xattr: RamXattr::new(),
@@ -661,14 +683,13 @@ impl RamInode {
 
         Arc::new_cyclic(|weak_self| RamInode {
             inner,
-            metadata: SpinLock::new(InodeMeta::new(mode, uid, gid)),
+            metadata: Mutex::new(InodeMeta::new(mode, uid, gid)),
             ino: fs.alloc_id(),
             typ: dev_type.into(),
             dir_revalidation_policy: RevalidationPolicy::empty(),
             this: weak_self.clone(),
             fs: Arc::downgrade(fs),
             container_dev_id: fs.sb.container_dev_id,
-            hard_linkability: HardLinkability::Linkable,
             extension: Extension::new(),
             to_be_revalidated: to_be_revalidated.as_bool(),
             xattr: RamXattr::new(),
@@ -684,14 +705,13 @@ impl RamInode {
     ) -> Arc<Self> {
         Arc::new_cyclic(|weak_self| RamInode {
             inner: Inner::new_socket(),
-            metadata: SpinLock::new(InodeMeta::new(mode, uid, gid)),
+            metadata: Mutex::new(InodeMeta::new(mode, uid, gid)),
             ino: fs.alloc_id(),
             typ: InodeType::Socket,
             dir_revalidation_policy: RevalidationPolicy::empty(),
             this: weak_self.clone(),
             fs: Arc::downgrade(fs),
             container_dev_id: fs.sb.container_dev_id,
-            hard_linkability: HardLinkability::Linkable,
             extension: Extension::new(),
             to_be_revalidated: to_be_revalidated.as_bool(),
             xattr: RamXattr::new(),
@@ -707,14 +727,13 @@ impl RamInode {
     ) -> Arc<Self> {
         Arc::new_cyclic(|weak_self| RamInode {
             inner: Inner::new_named_pipe(),
-            metadata: SpinLock::new(InodeMeta::new(mode, uid, gid)),
+            metadata: Mutex::new(InodeMeta::new(mode, uid, gid)),
             ino: fs.alloc_id(),
             typ: InodeType::NamedPipe,
             dir_revalidation_policy: RevalidationPolicy::empty(),
             this: weak_self.clone(),
             fs: Arc::downgrade(fs),
             container_dev_id: fs.sb.container_dev_id,
-            hard_linkability: HardLinkability::Linkable,
             extension: Extension::new(),
             to_be_revalidated: to_be_revalidated.as_bool(),
             xattr: RamXattr::new(),
@@ -723,7 +742,7 @@ impl RamInode {
 
     fn find(&self, name: &str) -> Result<Arc<Self>> {
         if self.typ != InodeType::Dir {
-            return_errno_with_message!(Errno::ENOTDIR, "self is not dir");
+            return Err(errno!(ENOTDIR, "self is not dir"));
         }
 
         let (_, inode) = self
@@ -732,7 +751,7 @@ impl RamInode {
             .unwrap()
             .read()
             .get_entry(name)
-            .ok_or(Error::new(Errno::ENOENT))?;
+            .ok_or(errno!(ENOENT))?;
         Ok(inode)
     }
 
@@ -782,10 +801,10 @@ impl RamInode {
         F: FnOnce(&Self) -> bool,
     {
         if is_dot_or_dotdot(name) {
-            return_errno_with_message!(Errno::EISDIR, "unlink . or ..");
+            return Err(errno!(EISDIR, "unlink . or .."));
         }
         if self.typ != InodeType::Dir {
-            return_errno_with_message!(Errno::ENOTDIR, "self is not dir");
+            return Err(errno!(ENOTDIR, "self is not dir"));
         }
 
         self.unlink_impl(name, predicate)
@@ -797,9 +816,9 @@ impl RamInode {
     {
         // When we got the lock, the directory may have been modified by another thread.
         let mut self_dir = self.inner.as_direntry().unwrap().write();
-        let (idx, target) = self_dir.get_entry(name).ok_or(Error::new(Errno::ENOENT))?;
+        let (idx, target) = self_dir.get_entry(name).ok_or(errno!(ENOENT))?;
         if target.typ == InodeType::Dir {
-            return_errno_with_message!(Errno::EISDIR, "unlink on dir");
+            return Err(errno!(EISDIR, "unlink on dir"));
         }
         if !predicate(&target) {
             return Ok(false);
@@ -833,13 +852,13 @@ impl RamInode {
         F: FnOnce(&Self) -> bool,
     {
         if is_dot(name) {
-            return_errno_with_message!(Errno::EINVAL, "rmdir on .");
+            return Err(errno!(EINVAL, "rmdir on ."));
         }
         if is_dotdot(name) {
-            return_errno_with_message!(Errno::ENOTEMPTY, "rmdir on ..");
+            return Err(errno!(ENOTEMPTY, "rmdir on .."));
         }
         if self.typ != InodeType::Dir {
-            return_errno_with_message!(Errno::ENOTDIR, "self is not dir");
+            return Err(errno!(ENOTDIR, "self is not dir"));
         }
 
         let target = self.find(name)?;
@@ -851,22 +870,23 @@ impl RamInode {
         F: FnOnce(&Self) -> bool,
     {
         if target.typ != InodeType::Dir {
-            return_errno_with_message!(Errno::ENOTDIR, "rmdir on not dir");
+            return Err(errno!(ENOTDIR, "rmdir on not dir"));
         }
 
         // When we got the lock, the directory may have been modified by another thread.
-        let (mut self_dir, target_dir) = write_lock_two_direntries_by_ino(
-            (self.ino, self.inner.as_direntry().unwrap()),
-            (target.ino, target.inner.as_direntry().unwrap()),
-        );
+        let [self_dir, target_dir] = write_lock_direntries_by_ino([
+            Some((self.ino, self.inner.as_direntry().unwrap())),
+            Some((target.ino, target.inner.as_direntry().unwrap())),
+        ]);
+        let (mut self_dir, target_dir) = (self_dir.unwrap(), target_dir.unwrap());
         if !target_dir.is_empty_children() {
-            return_errno_with_message!(Errno::ENOTEMPTY, "dir not empty");
+            return Err(errno!(ENOTEMPTY, "dir not empty"));
         }
         let Some((idx, current)) = self_dir.get_entry(name) else {
-            return_errno!(Errno::ENOENT);
+            return Err(errno!(ENOENT));
         };
         if !core::ptr::eq(&*current, target) {
-            return_errno!(Errno::ENOENT);
+            return Err(errno!(ENOENT));
         }
         if !predicate(target) {
             return Ok(false);
@@ -897,16 +917,13 @@ impl RamInode {
         symlink_target: Option<&str>,
         to_be_revalidated: ToBeRevalidated,
     ) -> Result<Arc<dyn Inode>> {
-        if name.len() > NAME_MAX {
-            return_errno!(Errno::ENAMETOOLONG);
-        }
         if self.typ != InodeType::Dir {
-            return_errno_with_message!(Errno::ENOTDIR, "self is not dir");
+            return Err(errno!(ENOTDIR, "self is not dir"));
         }
 
-        let self_dir = self.inner.as_direntry().unwrap().upread();
+        let mut self_dir = self.inner.as_direntry().unwrap().write();
         if self_dir.contains_entry(name) {
-            return_errno_with_message!(Errno::EEXIST, "entry exists");
+            return Err(errno!(EEXIST, "entry exists"));
         }
 
         let fs = self.fs.upgrade().unwrap();
@@ -926,7 +943,6 @@ impl RamInode {
             _ => panic!("unsupported inode type"),
         };
 
-        let mut self_dir = self_dir.upgrade();
         self_dir.append_entry(name, new_inode.clone());
         drop(self_dir);
 
@@ -949,16 +965,13 @@ impl RamInode {
         type_: MknodType,
         to_be_revalidated: ToBeRevalidated,
     ) -> Result<Arc<dyn Inode>> {
-        if name.len() > NAME_MAX {
-            return_errno!(Errno::ENAMETOOLONG);
-        }
         if self.typ != InodeType::Dir {
-            return_errno_with_message!(Errno::ENOTDIR, "self is not dir");
+            return Err(errno!(ENOTDIR, "self is not dir"));
         }
 
-        let self_dir = self.inner.as_direntry().unwrap().upread();
+        let mut self_dir = self.inner.as_direntry().unwrap().write();
         if self_dir.contains_entry(name) {
-            return_errno_with_message!(Errno::EEXIST, "entry exists");
+            return Err(errno!(EEXIST, "entry exists"));
         }
 
         let (uid, gid) = utils::current_fs_ids();
@@ -984,20 +997,27 @@ impl RamInode {
             ),
         };
 
-        let mut self_dir = self_dir.upgrade();
         self_dir.append_entry(name, new_inode.clone());
         drop(self_dir);
 
-        self.metadata.lock().inc_size();
+        let now = now();
+        let mut inode_meta = self.metadata.lock();
+        inode_meta.set_mtime(now);
+        inode_meta.set_ctime(now);
+        inode_meta.inc_size();
+
         Ok(new_inode)
     }
 
     fn resize_impl(&self, new_size: usize) -> Result<()> {
         if self.typ == InodeType::Dir {
-            return_errno_with_message!(Errno::EISDIR, "the inode is a directory");
+            return Err(errno!(EISDIR, "the inode is a directory"));
         }
         if self.typ != InodeType::File {
-            return_errno_with_message!(Errno::EINVAL, "the inode is not a regular file");
+            return Err(errno!(EINVAL, "the inode is not a regular file"));
+        }
+        if new_size > MAX_FILE_SIZE {
+            return Err(errno!(EFBIG, "the file size exceeds the maximum"));
         }
 
         let mut page_cache = self.inner.as_file().unwrap().lock();
@@ -1033,16 +1053,18 @@ impl FileOps for RamInode {
     ) -> Result<usize> {
         let read_len = match &self.inner {
             Inner::File(page_cache) => {
+                // Lock before reading the size or the `resize` may shrink the cache.
+                let page_cache = page_cache.lock();
                 let (offset, read_len) = {
                     let file_size = self.size();
                     let start = file_size.min(offset);
                     let end = file_size.min(offset + writer.avail());
                     (start, end - start)
                 };
-                page_cache.lock().read(offset, writer)?;
+                page_cache.read_with_len(offset, writer, read_len)?;
                 read_len
             }
-            _ => return_errno_with_message!(Errno::EISDIR, "read is not supported"),
+            _ => return Err(errno!(EISDIR, "read is not supported")),
         };
 
         if self.typ == InodeType::File {
@@ -1071,6 +1093,10 @@ impl FileOps for RamInode {
 
                 let mut inode_meta = self.metadata.lock();
                 let file_size = inode_meta.size;
+                if offset >= MAX_FILE_SIZE {
+                    return Err(errno!(EFBIG, "the file size exceeds the maximum"));
+                }
+                let write_len = write_len.min(MAX_FILE_SIZE - offset);
                 let new_size = offset + write_len;
                 let should_expand_size = new_size > file_size;
                 let new_size_aligned = new_size.align_up(BLOCK_SIZE);
@@ -1085,18 +1111,21 @@ impl FileOps for RamInode {
                 if should_expand_size {
                     page_cache.resize(new_size_aligned, file_size)?;
                 }
-                page_cache.write(offset, reader)?;
+                let mut limited_reader = reader.clone();
+                let result = page_cache.write(offset, limited_reader.limit(write_len));
+                reader.skip(write_len - limited_reader.remain());
+                result?;
 
                 write_len
             }
-            _ => return_errno_with_message!(Errno::EISDIR, "write is not supported"),
+            _ => return Err(errno!(EISDIR, "write is not supported")),
         };
         Ok(written_len)
     }
 
     fn readdir_at(&self, offset: usize, visitor: &mut dyn DirentVisitor) -> Result<usize> {
         if self.typ != InodeType::Dir {
-            return_errno_with_message!(Errno::ENOTDIR, "self is not dir");
+            return Err(errno!(ENOTDIR, "self is not dir"));
         }
 
         let cnt = self
@@ -1244,7 +1273,7 @@ impl Inode for RamInode {
         hard_linkability: HardLinkability,
     ) -> Result<Arc<dyn Inode>> {
         if self.typ != InodeType::Dir {
-            return_errno_with_message!(Errno::ENOTDIR, "self is not dir");
+            return Err(errno!(ENOTDIR, "self is not dir"));
         }
 
         let fs = self.fs.upgrade().unwrap();
@@ -1261,30 +1290,26 @@ impl Inode for RamInode {
 
     fn link(&self, _self_dentry: &Dentry, old_dentry: &Dentry, name: &str) -> Result<()> {
         if self.typ != InodeType::Dir {
-            return_errno_with_message!(Errno::ENOTDIR, "self is not dir");
+            return Err(errno!(ENOTDIR, "self is not dir"));
         }
 
         let old = old_dentry.inode().downcast_ref::<RamInode>().unwrap();
         if old.typ == InodeType::Dir {
-            return_errno_with_message!(Errno::EPERM, "old is a dir");
-        }
-        if old.hard_linkability == HardLinkability::Unlinkable {
-            return_errno_with_message!(Errno::ENOENT, "tmpfile is not linkable");
+            return Err(errno!(EPERM, "old is a dir"));
         }
 
         let mut self_dir = self.inner.as_direntry().unwrap().write();
         if self_dir.contains_entry(name) {
-            return_errno_with_message!(Errno::EEXIST, "entry exist");
+            return Err(errno!(EEXIST, "entry exist"));
         }
-        self_dir.append_entry(name, old.this.upgrade().unwrap());
         let now = now();
 
-        // An `O_TMPFILE` inode starts with zero links. Bump the link count
-        // before exposing the new entry to concurrent lookup or unlink.
+        // Add the link before exposing the new entry to concurrent lookup or unlink.
         let mut old_meta = old.metadata.lock();
-        old_meta.inc_nlinks();
+        old_meta.check_and_inc_nlinks()?;
         old_meta.set_ctime(now);
         drop(old_meta);
+        self_dir.append_entry(name, old.this.upgrade().unwrap());
         drop(self_dir);
 
         let mut self_meta = self.metadata.lock();
@@ -1299,7 +1324,7 @@ impl Inode for RamInode {
         let target = child_dentry.inode().downcast_ref::<RamInode>().unwrap();
         let name = child_dentry.name();
         if !self.unlink_impl(&name, |entry| entry.ino == target.ino)? {
-            return_errno!(Errno::ENOENT);
+            return Err(errno!(ENOENT));
         }
         Ok(())
     }
@@ -1321,46 +1346,64 @@ impl Inode for RamInode {
         old_child_dentry: &Dentry,
         new_dir_dentry: &Dentry,
         new_name: &str,
-        _replaced_inode: Option<&Arc<dyn Inode>>,
+        replaced_inode: Option<&Arc<dyn Inode>>,
         mode: RenameMode,
     ) -> Result<()> {
         let old_name = old_child_dentry.name();
         // Perform necessary checks to ensure that `dst_inode` can be replaced by `src_inode`.
-        let check_replace_inode =
+        let check_replace_inode_fn =
             |src_inode: &Arc<RamInode>, dst_inode: &Arc<RamInode>| -> Result<()> {
                 if src_inode.ino == dst_inode.ino {
                     return Ok(());
                 }
 
                 match (src_inode.typ, dst_inode.typ) {
-                    (InodeType::Dir, InodeType::Dir)
-                        if !dst_inode
-                            .inner
-                            .as_direntry()
-                            .unwrap()
-                            .read()
-                            .is_empty_children() =>
-                    {
-                        return_errno_with_message!(Errno::ENOTEMPTY, "dir not empty");
-                    }
                     (InodeType::Dir, InodeType::Dir) => {}
                     (InodeType::Dir, _) => {
-                        return_errno_with_message!(Errno::ENOTDIR, "old is not dir");
+                        return Err(errno!(ENOTDIR, "old is not dir"));
                     }
                     (_, InodeType::Dir) => {
-                        return_errno_with_message!(Errno::EISDIR, "new is dir");
+                        return Err(errno!(EISDIR, "new is dir"));
                     }
                     _ => {}
                 }
                 Ok(())
             };
+        // Drops the links held by the name of `dst_inode`, which has been replaced.
+        // A replaced directory is empty, so it also loses the link of its `.` entry.
+        let drop_replaced_links_fn = |dst_inode: &RamInode, now: Duration| {
+            let mut dst_meta = dst_inode.metadata.lock();
+            dst_meta.dec_nlinks();
+            if dst_inode.typ == InodeType::Dir {
+                dst_meta.dec_nlinks();
+            }
+            dst_meta.set_ctime(now);
+        };
 
         let new_dir_inode = new_dir_dentry.inode().downcast_ref::<RamInode>().unwrap();
+        // `old_inode` and `replaced_inode` are what the VFS layer found for `old_name` and
+        // `new_name` under its locks. Code that changes directories without the VFS locks,
+        // such as devtmpfs, may change the entries in the meantime,
+        // so they are validated again under the locks below.
+        let old_inode = old_child_dentry.inode().downcast_ref::<RamInode>().unwrap();
+        let replaced_inode = replaced_inode.map(|inode| inode.downcast_ref::<RamInode>().unwrap());
+        // A directory that is replaced is locked together with the parent directories,
+        // from the check that it is empty until its link count drops,
+        // so that no entry can be added to it in between.
+        let replaced_dir = replaced_inode
+            .filter(|inode| inode.typ == InodeType::Dir && mode != RenameMode::Exchange)
+            .map(|inode| (inode.ino, inode.inner.as_direntry().unwrap()));
 
         // Rename in the same directory
         if self.ino == new_dir_inode.ino {
-            let mut self_dir = self.inner.as_direntry().unwrap().write();
-            // The source is guaranteed to exist (checked by VFS layer).
+            let [self_dir, dst_dir] = write_lock_direntries_by_ino([
+                Some((self.ino, self.inner.as_direntry().unwrap())),
+                replaced_dir,
+            ]);
+            let mut self_dir = self_dir.unwrap();
+            self_dir.validate_child(&old_name, Some(old_inode))?;
+            self_dir.validate_child(new_name, replaced_inode)?;
+            // The source is guaranteed to exist (checked by `validate_child`).
             let (src_idx, src_inode) = self_dir.get_entry(&old_name).unwrap();
 
             if mode == RenameMode::Exchange {
@@ -1374,18 +1417,22 @@ impl Inode for RamInode {
                 src_inode.metadata.lock().set_ctime(now);
                 dst_inode.metadata.lock().set_ctime(now);
             } else if let Some((dst_idx, dst_inode)) = self_dir.get_entry(new_name) {
-                check_replace_inode(&src_inode, &dst_inode)?;
+                check_replace_inode_fn(&src_inode, &dst_inode)?;
+                if dst_dir.as_ref().is_some_and(|dir| !dir.is_empty_children()) {
+                    return Err(errno!(ENOTEMPTY, "dir not empty"));
+                }
                 self_dir.remove_entry(dst_idx);
                 self_dir.substitute_entry(
                     src_idx,
                     (CStr256::from_str_truncated(new_name), src_inode.clone()),
                 );
+                let now = now();
+                drop_replaced_links_fn(&dst_inode, now);
+                drop(dst_dir);
                 drop(self_dir);
 
-                let now = now();
                 DirChange::del(&src_inode).apply(self, now);
                 src_inode.metadata.lock().set_ctime(now);
-                dst_inode.metadata.lock().set_ctime(now);
             } else {
                 self_dir.substitute_entry(
                     src_idx,
@@ -1400,15 +1447,23 @@ impl Inode for RamInode {
         }
         // Or rename across different directories
         else {
-            let (mut self_dir, mut target_dir) = write_lock_two_direntries_by_ino(
-                (self.ino, self.inner.as_direntry().unwrap()),
-                (
+            // The directory to replace is the parent of the source, so it is not empty.
+            // Checking this before locking also keeps `self` from being locked twice.
+            if replaced_dir.is_some_and(|(ino, _)| ino == self.ino) {
+                return Err(errno!(ENOTEMPTY));
+            }
+            let [self_dir, target_dir, dst_dir] = write_lock_direntries_by_ino([
+                Some((self.ino, self.inner.as_direntry().unwrap())),
+                Some((
                     new_dir_inode.ino,
                     new_dir_inode.inner.as_direntry().unwrap(),
-                ),
-            );
-            let self_inode_arc = self.this.upgrade().unwrap();
-            // The source is guaranteed to exist (checked by VFS layer).
+                )),
+                replaced_dir,
+            ]);
+            let (mut self_dir, mut target_dir) = (self_dir.unwrap(), target_dir.unwrap());
+            self_dir.validate_child(&old_name, Some(old_inode))?;
+            target_dir.validate_child(new_name, replaced_inode)?;
+            // The source is guaranteed to exist (checked by `validate_child`).
             let (src_idx, src_inode) = self_dir.get_entry(&old_name).unwrap();
 
             if mode == RenameMode::Exchange {
@@ -1430,21 +1485,21 @@ impl Inode for RamInode {
 
                 dst_inode.set_parent_if_dir(self.this.clone());
             } else if let Some((dst_idx, dst_inode)) = target_dir.get_entry(new_name) {
-                // Avoid renaming a subdirectory to a directory.
-                if Arc::ptr_eq(&self_inode_arc, &dst_inode) {
-                    return_errno!(Errno::ENOTEMPTY);
+                check_replace_inode_fn(&src_inode, &dst_inode)?;
+                if dst_dir.as_ref().is_some_and(|dir| !dir.is_empty_children()) {
+                    return Err(errno!(ENOTEMPTY, "dir not empty"));
                 }
-                check_replace_inode(&src_inode, &dst_inode)?;
                 self_dir.remove_entry(src_idx);
                 target_dir.remove_entry(dst_idx);
                 target_dir.append_entry(new_name, src_inode.clone());
+                let now = now();
+                drop_replaced_links_fn(&dst_inode, now);
+                drop(dst_dir);
                 drop(self_dir);
                 drop(target_dir);
 
-                let now = now();
                 DirChange::del(&src_inode).apply(self, now);
                 DirChange::exchange(&dst_inode, &src_inode).apply(new_dir_inode, now);
-                dst_inode.metadata.lock().set_ctime(now);
                 src_inode.metadata.lock().set_ctime(now);
             } else {
                 self_dir.remove_entry(src_idx);
@@ -1465,7 +1520,7 @@ impl Inode for RamInode {
 
     fn read_link(&self) -> Result<SymbolicLink> {
         if self.typ != InodeType::SymLink {
-            return_errno_with_message!(Errno::EINVAL, "self is not symlink");
+            return Err(errno!(EINVAL, "self is not symlink"));
         }
 
         let link = self.inner.as_symlink().unwrap().lock();
@@ -1530,20 +1585,27 @@ impl Inode for RamInode {
                 Ok(())
             }
             FallocMode::PunchHoleKeepSize => {
+                let page_cache = self.inner.as_file().unwrap().lock();
                 let file_size = self.size();
                 if offset >= file_size {
                     return Ok(());
                 }
-                let range = offset..file_size.min(offset + len);
-                // TODO: Think of a more light-weight approach
-                self.inner.as_file().unwrap().lock().fill_zeros(range)
+                let end = file_size.min(offset + len);
+                let aligned_offset = offset.align_up(PAGE_SIZE);
+                let aligned_end = end.align_down(PAGE_SIZE);
+
+                // Preserve data outside the hole in partial boundary pages.
+                if aligned_end <= aligned_offset {
+                    return page_cache.fill_zeros(offset..end);
+                }
+                page_cache.fill_zeros(offset..aligned_offset)?;
+                page_cache.fill_zeros(aligned_end..end)?;
+                page_cache.evict_range(aligned_offset..aligned_end)
             }
-            _ => {
-                return_errno_with_message!(
-                    Errno::EOPNOTSUPP,
-                    "fallocate with the specified flags is not supported"
-                );
-            }
+            _ => Err(errno!(
+                EOPNOTSUPP,
+                "fallocate with the specified flags is not supported"
+            )),
         }
     }
 
@@ -1564,7 +1626,7 @@ impl Inode for RamInode {
 
     fn get_xattr(&self, name: XattrName, value_writer: &mut VmWriter) -> Result<usize> {
         RamXattr::check_file_type_for_xattr(self.typ)
-            .map_err(|_| Error::with_message(Errno::ENODATA, "no available xattrs"))?;
+            .map_err(|_| errno!(ENODATA, "no available xattrs"))?;
         self.xattr.get(name, value_writer)
     }
 
@@ -1645,22 +1707,22 @@ impl DirChange {
     }
 }
 
-fn write_lock_two_direntries_by_ino<'a>(
-    this: (u64, &'a RwLock<DirEntry>),
-    other: (u64, &'a RwLock<DirEntry>),
-) -> (
-    RwLockWriteGuard<'a, DirEntry, PreemptDisabled>,
-    RwLockWriteGuard<'a, DirEntry, PreemptDisabled>,
-) {
-    if this.0 < other.0 {
-        let this = this.1.write();
-        let other = other.1.write();
-        (this, other)
-    } else {
-        let other = other.1.write();
-        let this = this.1.write();
-        (this, other)
+/// Write-locks the entries of the given directories in ascending inode number order.
+///
+/// Each directory is given as its inode number and its entries.
+/// A `None` is skipped and yields `None`. The directories must be different.
+fn write_lock_direntries_by_ino<'a, const N: usize>(
+    dirs: [Option<(u64, &'a RwMutex<DirEntry>)>; N],
+) -> [Option<RwMutexWriteGuard<'a, DirEntry>>; N] {
+    let mut order: [usize; N] = core::array::from_fn(|i| i);
+    order.sort_unstable_by_key(|&i| dirs[i].map(|(ino, _)| ino));
+    let mut guards = core::array::from_fn(|_| None);
+    for i in order {
+        if let Some((_, entries)) = dirs[i] {
+            guards[i] = Some(entries.write());
+        }
     }
+    guards
 }
 
 fn now() -> Duration {

@@ -15,7 +15,7 @@ use core::{
 };
 
 pub(crate) use hashbrown::{HashMap, HashSet};
-pub(crate) use ostd::sync::{Mutex, MutexGuard, RwLock, SpinLock};
+pub(crate) use ostd::sync::{Mutex, MutexGuard, RwLock, RwMutex, SpinLock};
 use ostd::{
     arch::{cpu::kernel_fpu::enable_kernel_fpu, read_random},
     sync::{self, PreemptDisabled, WaitQueue},

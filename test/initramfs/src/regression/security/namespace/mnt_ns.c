@@ -61,8 +61,9 @@ FN_TEST(unshare_newns)
 		exit(unshare_child_fn());
 	} else {
 		int status;
-		TEST_SUCC(waitpid(pid, &status, 0));
-		TEST_RES(WIFEXITED(status) && WEXITSTATUS(status), _ret == 0);
+		TEST_RES(waitpid(pid, &status, 0),
+			 _ret == pid && WIFEXITED(status) &&
+				 WEXITSTATUS(status) == 0);
 		// Verify that the child's mount operations were not visible to the parent.
 		TEST_ERRNO(access(UNSHARE_FILE, F_OK), ENOENT);
 	}
@@ -116,8 +117,8 @@ FN_TEST(clone_newns)
 		clone(clone_child_fn, stack_top, CLONE_NEWNS | SIGCHLD, NULL));
 
 	int status;
-	TEST_SUCC(waitpid(pid, &status, 0));
-	TEST_RES(WIFEXITED(status) && WEXITSTATUS(status), _ret == 0);
+	TEST_RES(waitpid(pid, &status, 0),
+		 _ret == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0);
 
 	// Parent's mount should be unaffected by child's umount.
 	TEST_SUCC(access(PARENT_FILE, F_OK));
@@ -305,6 +306,73 @@ FN_TEST(setns_newns_rejects_shared_fs)
 }
 END_TEST()
 
+static int exit_child_fn(void *arg)
+{
+	return 0;
+}
+
+// Verifies that a thread releases its filesystem information when exiting.
+//
+// This results in a user-visible difference in syscall behavior because
+// `setns(CLONE_NS)` requires the filesystem information to be unshared.
+//
+// This also ensures that the filesystem-related state is properly dropped
+// when the thread exits, preventing dropping them in the wrong context
+// (e.g., <https://github.com/asterinas/asterinas/issues/4192> and
+// <https://github.com/asterinas/asterinas/issues/4212>).
+FN_TEST(setns_newns_after_shared_fs_exits)
+{
+	// Setup
+	TEST_SUCC(mkdir_if_absent("/mnt", 0755));
+	TEST_SUCC(mkdir_if_absent(SETNS_MNT, 0755));
+	int initial_mnt_ns_fd = TEST_SUCC(open("/proc/self/ns/mnt", O_RDONLY));
+
+	int pipefd[2];
+	TEST_SUCC(pipe(pipefd));
+
+	pid_t child_pid = TEST_SUCC(fork());
+
+	if (child_pid == 0) {
+		CHECK(close(pipefd[0]));
+		exit(setns_target_fn(pipefd[1]));
+	}
+
+	TEST_SUCC(close(pipefd[1]));
+
+	char ok;
+	TEST_RES(read(pipefd[0], &ok, 1), _ret == 1 && ok == 'K');
+	TEST_SUCC(close(pipefd[0]));
+
+	int pid_fd = TEST_SUCC(syscall(SYS_pidfd_open, child_pid, 0));
+
+	char *stack = TEST_SUCC(malloc(STACK_SIZE));
+	char *stack_top = stack + STACK_SIZE;
+	pid_t test_pid = TEST_SUCC(
+		clone(exit_child_fn, stack_top, CLONE_FS | SIGCHLD, NULL));
+
+	// An exited child no longer shares the filesystem information, even if
+	// it has not been reaped.
+	TEST_SUCC(waitid(P_PID, test_pid, NULL, WEXITED | WNOWAIT));
+	TEST_SUCC(setns(pid_fd, CLONE_NEWNS));
+	TEST_SUCC(setns(initial_mnt_ns_fd, CLONE_NEWNS));
+
+	int status;
+	TEST_RES(waitpid(test_pid, &status, 0),
+		 _ret == test_pid && WIFEXITED(status) &&
+			 WEXITSTATUS(status) == 0);
+
+	TEST_SUCC(close(pid_fd));
+	TEST_SUCC(close(initial_mnt_ns_fd));
+
+	// Teardown
+	free(stack);
+	TEST_SUCC(kill(child_pid, SIGKILL));
+	TEST_SUCC(waitpid(child_pid, NULL, 0));
+
+	TEST_SUCC(rmdir(SETNS_MNT));
+}
+END_TEST()
+
 FN_TEST(setns_newns_requires_cap_sys_chroot)
 {
 	// Setup
@@ -404,8 +472,9 @@ FN_TEST(complex_mount_tree_unshare)
 		exit(0);
 	} else {
 		int status;
-		TEST_SUCC(waitpid(pid, &status, 0));
-		TEST_RES(WIFEXITED(status) && WEXITSTATUS(status), _ret == 0);
+		TEST_RES(waitpid(pid, &status, 0),
+			 _ret == pid && WIFEXITED(status) &&
+				 WEXITSTATUS(status) == 0);
 
 		// Verify parent's mount tree is unchanged
 		TEST_SUCC(access(COMPLEX_FILE, F_OK));

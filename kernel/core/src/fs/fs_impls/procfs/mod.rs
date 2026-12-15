@@ -113,6 +113,10 @@ impl FileSystem for ProcFs {
         self.sb.clone()
     }
 
+    fn max_name_len(&self) -> usize {
+        self.sb.namelen
+    }
+
     fn fs_event_subscriber_stats(&self) -> &FsEventSubscriberStats {
         &self.fs_event_subscriber_stats
     }
@@ -201,7 +205,7 @@ impl ProcDirOps for RootDirOps {
             return Ok(child);
         }
 
-        return_errno_with_message!(Errno::ENOENT, "the file does not exist");
+        Err(errno!(ENOENT, "the file does not exist"))
     }
 
     fn visit_entries_from_offset<'a, F>(&'a self, offset: usize, mut visit_fn: F) -> Result<()>

@@ -23,7 +23,10 @@ use crate::{
     prelude::*,
     process::signal::{PollHandle, Pollable},
     util::ioctl::RawIoctl,
-    vm::vmar::FileMmapRequest,
+    vm::{
+        page_cache::{ErrorObserver, Readahead},
+        vmar::FileMmapRequest,
+    },
 };
 
 pub(crate) struct InodeHandle {
@@ -32,6 +35,11 @@ pub(crate) struct InodeHandle {
     /// and `ioctl` will be provided by the per-open file object instead of `path`.
     open_file: Option<Box<dyn PerOpenFileOps>>,
     offset: Mutex<usize>,
+    /// Observer of this inode's data-cache writeback errors.
+    inode_wb_error_observer: SpinLock<Option<ErrorObserver>>,
+    /// Observer of the mounted filesystem's aggregated writeback errors.
+    fs_wb_error_observer: Option<SpinLock<ErrorObserver>>,
+    readahead: Readahead,
     /// Path and common states of the handle.
     //
     // This field is placed last so that its `Path` keeps the corresponding filesystem alive
@@ -73,29 +81,68 @@ impl InodeHandle {
             None
         } else if inode_type.is_device() && path.mount_node().flags().contains(PerMountFlags::NODEV)
         {
-            return_errno_with_message!(
-                Errno::EACCES,
+            return Err(errno!(
+                EACCES,
                 "the device special file is on a file system mounted with `nodev`"
-            );
+            ));
         } else if inode_type.is_directory() && access_mode.is_writable() {
-            return_errno_with_message!(Errno::EISDIR, "a directory cannot be opened writable");
+            return Err(errno!(EISDIR, "a directory cannot be opened writable"));
         } else if inode.type_() == InodeType::Socket {
-            return_errno_with_message!(Errno::ENXIO, "a socket cannot be opened as a file");
+            return Err(errno!(ENXIO, "a socket cannot be opened as a file"));
         } else {
             inode
                 .open(path.dentry(), access_mode, status_flags)
                 .transpose()?
         };
 
+        let (inode_wb_error_observer, fs_wb_error_observer) =
+            if !status_flags.contains(StatusFlags::O_PATH) {
+                let inode_observer = inode
+                    .writeback_error_record()
+                    .map(|local_error_record| local_error_record.sample());
+                let fs_observer = path
+                    .fs()
+                    .error_record()
+                    .map(|fs_error_record| SpinLock::new(fs_error_record.sample()));
+                (inode_observer, fs_observer)
+            } else {
+                (None, None)
+            };
+
         Ok(Self {
             open_file,
             offset: Mutex::new(0),
+            inode_wb_error_observer: SpinLock::new(inode_wb_error_observer),
+            fs_wb_error_observer,
+            readahead: Readahead::default(),
             common: FileCommon::new(path, access_mode, status_flags),
         })
     }
 
     pub(crate) fn path(&self) -> &Path {
         self.common.path()
+    }
+
+    /// Syncs this file's filesystem.
+    ///
+    /// Historical errors are consumed even if the current sync fails;
+    /// the current operation's error takes precedence.
+    pub(crate) fn sync_fs(&self) -> Result<()> {
+        if self.status_flags().contains(StatusFlags::O_PATH) {
+            return Err(errno!(EBADF, "the file is opened as a path"));
+        }
+
+        let fs = self.path().fs();
+        let result = fs.sync();
+        let history = if let Some(observer) = &self.fs_wb_error_observer {
+            // A filesystem's error record remains available for its entire lifetime.
+            fs.error_record()
+                .unwrap()
+                .check_and_update(&mut observer.lock())
+        } else {
+            Ok(())
+        };
+        result.and(history)
     }
 
     pub(crate) fn access_mode(&self) -> AccessMode {
@@ -132,17 +179,17 @@ impl InodeHandle {
 
         let inode = self.path().inode();
         if !inode.type_().is_seekable() {
-            return_errno_with_message!(
-                Errno::ESPIPE,
+            return Err(errno!(
+                ESPIPE,
                 "the inode cannot be read or written at a specific offset"
-            );
+            ));
         }
         Ok(inode.as_ref())
     }
 
     pub(crate) fn readdir(&self, visitor: &mut dyn DirentVisitor) -> Result<usize> {
         if self.status_flags().contains(StatusFlags::O_PATH) || !self.access_mode().is_readable() {
-            return_errno_with_message!(Errno::EBADF, "the file is not opened readable");
+            return Err(errno!(EBADF, "the file is not opened readable"));
         }
 
         let file_ops: &dyn FileOps = if let Some(ref open_file) = self.open_file {
@@ -158,7 +205,7 @@ impl InodeHandle {
 
     pub(crate) fn test_range_lock(&self, mut lock: RangeLockItem) -> Result<RangeLockItem> {
         if self.status_flags().contains(StatusFlags::O_PATH) {
-            return_errno_with_message!(Errno::EBADF, "the file is opened as a path");
+            return Err(errno!(EBADF, "the file is opened as a path"));
         }
 
         let Some(range_lock_list) = self
@@ -182,19 +229,19 @@ impl InodeHandle {
                 if self.status_flags().contains(StatusFlags::O_PATH)
                     || !self.access_mode().is_readable()
                 {
-                    return_errno_with_message!(Errno::EBADF, "the file is not opened readable");
+                    return Err(errno!(EBADF, "the file is not opened readable"));
                 }
             }
             RangeLockType::WriteLock => {
                 if self.status_flags().contains(StatusFlags::O_PATH)
                     || !self.access_mode().is_writable()
                 {
-                    return_errno_with_message!(Errno::EBADF, "the file is not opened writable");
+                    return Err(errno!(EBADF, "the file is not opened writable"));
                 }
             }
             RangeLockType::Unlock => {
                 if self.status_flags().contains(StatusFlags::O_PATH) {
-                    return_errno_with_message!(Errno::EBADF, "the file is opened as a path");
+                    return Err(errno!(EBADF, "the file is opened as a path"));
                 }
             }
         }
@@ -236,7 +283,7 @@ impl InodeHandle {
 
     pub(crate) fn set_flock(&self, lock: FlockItem, is_nonblocking: bool) -> Result<()> {
         if self.status_flags().contains(StatusFlags::O_PATH) {
-            return_errno_with_message!(Errno::EBADF, "the file is opened as a path");
+            return Err(errno!(EBADF, "the file is opened as a path"));
         }
 
         let flock_list = self.path().inode().fs_lock_context_or_init().flock_list();
@@ -245,7 +292,7 @@ impl InodeHandle {
 
     pub(crate) fn unlock_flock(&self) -> Result<()> {
         if self.status_flags().contains(StatusFlags::O_PATH) {
-            return_errno_with_message!(Errno::EBADF, "the file is opened as a path");
+            return Err(errno!(EBADF, "the file is opened as a path"));
         }
 
         if let Some(flock_list) = self
@@ -262,7 +309,7 @@ impl InodeHandle {
 
     pub(crate) fn downcast_open_file<T: 'static>(&self) -> Result<Option<&T>> {
         if self.status_flags().contains(StatusFlags::O_PATH) {
-            return_errno_with_message!(Errno::EBADF, "the file is opened as a path");
+            return Err(errno!(EBADF, "the file is opened as a path"));
         }
 
         let Some(open_file) = self.open_file.as_ref() else {
@@ -270,6 +317,37 @@ impl InodeHandle {
         };
 
         Ok((open_file.as_ref() as &dyn Any).downcast_ref::<T>())
+    }
+
+    /// Returns the readahead state eligible for this buffered read.
+    fn readahead_for_read(
+        &self,
+        writer: &VmWriter,
+        status_flags: StatusFlags,
+    ) -> Option<&Readahead> {
+        if !writer.has_avail() || status_flags.contains(StatusFlags::O_DIRECT) {
+            return None;
+        }
+
+        let readahead = self.readahead()?;
+        let inode = self.path().inode();
+        (inode.type_().is_regular_file() && inode.page_cache().is_some()).then_some(readahead)
+    }
+
+    fn read_at_impl(
+        &self,
+        file_ops: &dyn FileOps,
+        offset: usize,
+        writer: &mut VmWriter,
+        status_flags: StatusFlags,
+    ) -> Result<usize> {
+        let Some(readahead) = self.readahead_for_read(writer, status_flags) else {
+            return file_ops.read_at(offset, writer, status_flags);
+        };
+
+        let len = file_ops.read_at_ahead(offset, writer, status_flags, readahead)?;
+        readahead.finish_read(offset, len);
+        Ok(len)
     }
 }
 
@@ -291,7 +369,7 @@ impl Pollable for InodeHandle {
 impl FileLike for InodeHandle {
     fn read(&self, writer: &mut VmWriter) -> Result<usize> {
         if self.status_flags().contains(StatusFlags::O_PATH) || !self.access_mode().is_readable() {
-            return_errno_with_message!(Errno::EBADF, "the file is not opened readable");
+            return Err(errno!(EBADF, "the file is not opened readable"));
         }
 
         let (file_ops, is_offset_aware) = self.file_ops_and_is_offset_aware();
@@ -302,16 +380,14 @@ impl FileLike for InodeHandle {
         }
 
         let mut offset = self.offset.lock();
-
-        let len = file_ops.read_at(*offset, writer, status_flags)?;
+        let len = self.read_at_impl(file_ops, *offset, writer, status_flags)?;
         *offset += len;
-
         Ok(len)
     }
 
     fn write(&self, reader: &mut VmReader) -> Result<usize> {
         if self.status_flags().contains(StatusFlags::O_PATH) || !self.access_mode().is_writable() {
-            return_errno_with_message!(Errno::EBADF, "the file is not opened writable");
+            return Err(errno!(EBADF, "the file is not opened writable"));
         }
         if reader.remain() > 0 {
             clear_file_priv(self.path().dentry())?;
@@ -326,15 +402,28 @@ impl FileLike for InodeHandle {
 
         let mut offset = self.offset.lock();
 
+        if offset
+            .checked_add(reader.remain())
+            .is_none_or(|end| end > isize::MAX as usize)
+        {
+            return Err(errno!(
+                EINVAL,
+                "the write range exceeds the signed file offset limit"
+            ));
+        }
+
+        let mut write_offset = *offset;
         // FIXME: How can we deal with the `O_APPEND` flag if `open_file` is set?
         if status_flags.contains(StatusFlags::O_APPEND) && self.open_file.is_none() {
             // FIXME: `O_APPEND` should ensure that new content is appended even if another process
             // is writing to the file concurrently.
-            *offset = self.path().size();
+            write_offset = self.path().size();
         }
 
-        let len = file_ops.write_at(*offset, reader, status_flags)?;
-        *offset += len;
+        let len = file_ops.write_at(write_offset, reader, status_flags)?;
+        if len > 0 {
+            *offset = write_offset + len;
+        }
 
         Ok(len)
     }
@@ -342,18 +431,18 @@ impl FileLike for InodeHandle {
     fn read_at(&self, offset: usize, writer: &mut VmWriter) -> Result<usize> {
         let file_ops = self.file_ops_for_positional_io()?;
         if self.status_flags().contains(StatusFlags::O_PATH) || !self.access_mode().is_readable() {
-            return_errno_with_message!(Errno::EBADF, "the file is not opened readable");
+            return Err(errno!(EBADF, "the file is not opened readable"));
         }
 
         let status_flags = self.status_flags();
 
-        file_ops.read_at(offset, writer, status_flags)
+        self.read_at_impl(file_ops, offset, writer, status_flags)
     }
 
     fn write_at(&self, mut offset: usize, reader: &mut VmReader) -> Result<usize> {
         let file_ops = self.file_ops_for_positional_io()?;
         if self.status_flags().contains(StatusFlags::O_PATH) || !self.access_mode().is_writable() {
-            return_errno_with_message!(Errno::EBADF, "the file is not opened writable");
+            return Err(errno!(EBADF, "the file is not opened writable"));
         }
         if reader.remain() > 0 {
             clear_file_priv(self.path().dentry())?;
@@ -374,14 +463,14 @@ impl FileLike for InodeHandle {
 
     fn ioctl(&self, raw_ioctl: RawIoctl) -> Result<i32> {
         if self.status_flags().contains(StatusFlags::O_PATH) {
-            return_errno_with_message!(Errno::EBADF, "the file is opened as a path");
+            return Err(errno!(EBADF, "the file is opened as a path"));
         }
 
         if let Some(ref open_file) = self.open_file {
             return open_file.ioctl(self.common.path(), raw_ioctl);
         }
 
-        return_errno_with_message!(Errno::ENOTTY, "ioctl is not supported");
+        Err(errno!(ENOTTY, "ioctl is not supported"))
     }
 
     fn mappable(&self, request: FileMmapRequest) -> Result<MappableObject<'_>> {
@@ -399,21 +488,28 @@ impl FileLike for InodeHandle {
             // mapping and we return the VMO as the mappable object.
             Ok(MappableObject::Vmo(page_cache))
         } else {
-            return_errno_with_message!(Errno::ENODEV, "the file is not mappable");
+            Err(errno!(ENODEV, "the file is not mappable"))
         }
+    }
+
+    fn readahead(&self) -> Option<&Readahead> {
+        self.open_file
+            .as_ref()
+            .is_none_or(|open_file| open_file.supports_readahead())
+            .then_some(&self.readahead)
     }
 
     fn resize(&self, new_size: usize) -> Result<()> {
         if self.status_flags().contains(StatusFlags::O_PATH) {
-            return_errno_with_message!(Errno::EBADF, "the file is opened as a path");
+            return Err(errno!(EBADF, "the file is opened as a path"));
         }
         if !self.access_mode().is_writable() {
-            return_errno_with_message!(Errno::EINVAL, "the file is not opened writable");
+            return Err(errno!(EINVAL, "the file is not opened writable"));
         }
 
         if self.status_flags().contains(StatusFlags::O_APPEND) {
             // FIXME: It's allowed to `ftruncate` an append-only file on Linux.
-            return_errno_with_message!(Errno::EPERM, "can not resize append-only file");
+            return Err(errno!(EPERM, "can not resize append-only file"));
         }
         // `ftruncate` uses the descriptor's write mode and must not recheck current inode
         // permissions. See <https://man7.org/linux/man-pages/man2/truncate.2.html>.
@@ -435,7 +531,7 @@ impl FileLike for InodeHandle {
 
     fn seek(&self, pos: SeekFrom) -> Result<usize> {
         if self.status_flags().contains(StatusFlags::O_PATH) {
-            return_errno_with_message!(Errno::EBADF, "the file is opened as a path");
+            return Err(errno!(EBADF, "the file is opened as a path"));
         }
 
         if let Some(ref open_file) = self.open_file {
@@ -449,14 +545,14 @@ impl FileLike for InodeHandle {
 
         let inode = self.path().inode();
         if !inode.type_().is_seekable() {
-            return_errno_with_message!(Errno::ESPIPE, "seek is not supported");
+            return Err(errno!(ESPIPE, "seek is not supported"));
         }
         do_seek_util(&self.offset, pos, inode.seek_end())
     }
 
     fn fallocate(&self, mode: FallocMode, offset: usize, len: usize) -> Result<()> {
         if self.status_flags().contains(StatusFlags::O_PATH) || !self.access_mode().is_writable() {
-            return_errno_with_message!(Errno::EBADF, "the file is not opened writable");
+            return Err(errno!(EBADF, "the file is not opened writable"));
         }
 
         let dentry = self.path().dentry();
@@ -465,13 +561,13 @@ impl FileLike for InodeHandle {
 
         // TODO: `fallocate` on pipe files also fails with `ESPIPE`.
         if inode_type == InodeType::NamedPipe {
-            return_errno_with_message!(Errno::ESPIPE, "the inode is a FIFO file");
+            return Err(errno!(ESPIPE, "the inode is a FIFO file"));
         }
         if !(inode_type == InodeType::File || inode_type == InodeType::Dir) {
-            return_errno_with_message!(
-                Errno::ENODEV,
+            return Err(errno!(
+                ENODEV,
                 "the inode is not a regular file or a directory"
-            );
+            ));
         }
 
         let status_flags = self.status_flags();
@@ -480,10 +576,10 @@ impl FileLike for InodeHandle {
                 || mode == FallocMode::CollapseRange
                 || mode == FallocMode::InsertRange)
         {
-            return_errno_with_message!(
-                Errno::EPERM,
+            return Err(errno!(
+                EPERM,
                 "the flags do not work on the append-only file"
-            );
+            ));
         }
         clear_file_priv(dentry)?;
         inode.fallocate(mode, offset, len)
@@ -521,14 +617,32 @@ impl FileLike for InodeHandle {
 
     fn sync(&self, mode: SyncMode) -> Result<()> {
         if self.status_flags().contains(StatusFlags::O_PATH) {
-            return_errno_with_message!(Errno::EBADF, "the file is opened as a path");
+            return Err(errno!(EBADF, "the file is opened as a path"));
         }
 
-        if let Some(ref open_file) = self.open_file {
-            return open_file.sync(mode);
-        }
+        let result = if let Some(ref open_file) = self.open_file {
+            open_file.sync(mode)
+        } else {
+            self.path().sync(mode)
+        };
 
-        self.path().sync(mode)
+        // Check even after a direct failure, so the same completed writeback
+        // is not reported again by the next fsync on this description.
+        let local_error_record = self.path().inode().writeback_error_record();
+        let history = if let Some(local_error_record) = local_error_record {
+            let mut observer = self.inode_wb_error_observer.lock();
+            // Overlayfs may expose its upper record only after copy-up.
+            // Start observing it once, preserving the cursor on subsequent syncs.
+            // TODO: Preserve error observation for opens that predate copy-up for overlayfs.
+            // Currently sampling here can skip an upper writeback error already observed
+            // by another open.
+            let observer = observer.get_or_insert_with(|| local_error_record.sample());
+            local_error_record.check_and_update(observer)
+        } else {
+            Ok(())
+        };
+
+        result.and(history)
     }
 }
 
@@ -595,11 +709,11 @@ pub trait PerOpenFileOps: Pollable + FileOps + Any + Send + Sync + 'static {
 
     // See `FileLike::mappable`.
     fn mappable(&self, _request: FileMmapRequest) -> Result<MappableObject<'_>> {
-        return_errno_with_message!(Errno::EINVAL, "the file is not mappable");
+        Err(errno!(EINVAL, "the file is not mappable"))
     }
 
     fn ioctl(&self, _path: &Path, _raw_ioctl: RawIoctl) -> Result<i32> {
-        return_errno_with_message!(Errno::ENOTTY, "ioctl is not supported");
+        Err(errno!(ENOTTY, "ioctl is not supported"))
     }
 
     /// Returns the status flags that can be set for this opened file.
@@ -614,7 +728,12 @@ pub trait PerOpenFileOps: Pollable + FileOps + Any + Send + Sync + 'static {
     /// Per-open file operations do not support synchronization by default.
     /// Implementations that support synchronization must override this method.
     fn sync(&self, _mode: SyncMode) -> Result<()> {
-        return_errno_with_message!(Errno::EINVAL, "the file does not support synchronization")
+        Err(errno!(EINVAL, "the file does not support synchronization"))
+    }
+
+    /// Returns whether this opened file supports generic page-cache readahead.
+    fn supports_readahead(&self) -> bool {
+        false
     }
 }
 
@@ -627,10 +746,10 @@ fn do_seek_util(offset: &Mutex<usize>, pos: SeekFrom, end: Option<usize>) -> Res
             if let Some(end) = end {
                 end.wrapping_add_signed(diff)
             } else {
-                return_errno_with_message!(
-                    Errno::EINVAL,
+                return Err(errno!(
+                    EINVAL,
                     "seeking the file from the end is not supported"
-                );
+                ));
             }
         }
         SeekFrom::Current(diff) => offset.wrapping_add_signed(diff),
@@ -639,7 +758,7 @@ fn do_seek_util(offset: &Mutex<usize>, pos: SeekFrom, end: Option<usize>) -> Res
     // Invariant: `*offset <= isize::MAX as usize`.
     // TODO: Investigate whether `read`/`write` can break this invariant.
     if new_offset.cast_signed() < 0 {
-        return_errno_with_message!(Errno::EINVAL, "the file offset cannot be negative");
+        return Err(errno!(EINVAL, "the file offset cannot be negative"));
     }
 
     *offset = new_offset;

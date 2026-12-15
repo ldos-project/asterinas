@@ -44,11 +44,7 @@ pub(super) fn sys_openat(
             &fs_path,
             flags,
             InodeMode::from_bits_truncate(mask_mode),
-        )
-        .map_err(|err| match err.error() {
-            Errno::EINTR => Error::new(Errno::ERESTARTSYS),
-            _ => err,
-        })?
+        )?
     };
 
     let fd = {
@@ -59,9 +55,7 @@ pub(super) fn sys_openat(
             } else {
                 FdFlags::empty()
             };
-        file_table
-            .unwrap()
-            .lock_and_insert(file_handle.clone(), fd_flags)?
+        file_table.lock_and_insert(file_handle.clone(), fd_flags)?
     };
     fs::vfs::notify::on_open(file_handle.common());
     Ok(SyscallReturn::Return(fd.into()))
@@ -106,13 +100,13 @@ fn do_open(
             if !open_args.creation_flags.contains(CreationFlags::O_CREAT)
                 || open_args.status_flags.contains(StatusFlags::O_PATH)
             {
-                return_errno_with_message!(Errno::ENOENT, "the file does not exist");
+                return Err(errno!(ENOENT, "the file does not exist"));
             }
             if result.target_is_dir() {
-                return_errno_with_message!(
-                    Errno::EISDIR,
+                return Err(errno!(
+                    EISDIR,
                     "O_CREAT is specified but the file is a directory"
-                );
+                ));
             }
 
             let (parent, tail_name) = result.into_parent_and_basename();

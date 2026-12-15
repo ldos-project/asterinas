@@ -142,7 +142,7 @@ impl FileOps for PtyMaster {
 
 impl PerOpenFileOps for PtyMaster {
     fn check_seekable(&self) -> Result<()> {
-        return_errno_with_message!(Errno::ESPIPE, "the inode is a pty");
+        Err(errno!(ESPIPE, "the inode is a pty"))
     }
 
     fn is_offset_aware(&self) -> bool {
@@ -200,7 +200,7 @@ impl PerOpenFileOps for PtyMaster {
                     let current_task = Task::current().unwrap();
                     let thread_local = current_task.as_thread_local().unwrap();
                     let file_table = thread_local.borrow_file_table();
-                    file_table.unwrap().lock_and_insert(slave, fd_flags)?
+                    file_table.lock_and_insert(slave, fd_flags)?
                 };
                 return Ok(fd.into());
             }
@@ -231,7 +231,7 @@ impl PerOpenFileOps for PtyMaster {
                     return Ok(0);
                 }
 
-                return_errno_with_message!(Errno::ENOTTY, "the ioctl command is unknown");
+                return Err(errno!(ENOTTY, "the ioctl command is unknown"));
             }
         });
 

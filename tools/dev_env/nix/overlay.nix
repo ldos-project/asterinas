@@ -15,10 +15,19 @@ final: prev:
       toolchain // { components = toolchain.components ++ [ "rust-analyzer" ]; }
     );
 
+<<<<<<< HEAD
   # Linux vDSO embedded by the kernel build, built from the same Linux release
   # as tools/dev_env/docker/kernel-dev/Dockerfile rather than taken from the
   # upstream asterinas/linux_vdso repository.
   asterinas-vdso = final.callPackage ./packages/vdso.nix { };
+=======
+  asterinas-vdso = final.fetchFromGitHub {
+    owner = "asterinas";
+    repo = "linux_vdso";
+    rev = "8af571775a3d3a1df3e84fc9709b9d6b160c771a";
+    hash = "sha256-5WDgLjbzBNc27f/QRkHCE6Z5gUdhKw1VY1wzhWDp6HI=";
+  };
+>>>>>>> upstream/main
 
   # OVMF is built through pkgsCross.gnu64, so the edk2 pin must live at the
   # top level and propagate into that package set.
@@ -36,4 +45,5 @@ final: prev:
     edk2 = final.pkgsCross.gnu64.edk2;
     OVMF = final.pkgsCross.gnu64.OVMF;
   };
+  asterinas-rustsbi = final.callPackage ./packages/rustsbi.nix { };
 }

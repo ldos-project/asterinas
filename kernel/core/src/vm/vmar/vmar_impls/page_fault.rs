@@ -34,10 +34,10 @@ impl Vmar {
             return res;
         }
 
-        return_errno_with_message!(
-            Errno::EACCES,
+        Err(errno!(
+            EACCES,
             "no VM mappings contain the page fault address"
-        );
+        ))
     }
 }
 

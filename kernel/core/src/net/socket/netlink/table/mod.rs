@@ -39,6 +39,9 @@ impl NetlinkSocketTable {
 pub(crate) trait SupportedNetlinkProtocol {
     type Message: 'static + Send;
 
+    /// The netlink protocol ID.
+    const PROTOCOL_ID: NetlinkProtocolId;
+
     fn socket_table() -> &'static RwMutex<ProtocolSocketTable<Self::Message>>;
 
     fn bind(
@@ -57,7 +60,6 @@ pub(crate) trait SupportedNetlinkProtocol {
         socket_table.unicast(dst_port, message)
     }
 
-    #[cfg_attr(not(ktest), expect(dead_code))]
     fn multicast(dst_groups: GroupIdSet, message: Self::Message) -> Result<()>
     where
         Self::Message: MulticastMessage,
@@ -72,6 +74,8 @@ pub(crate) enum NetlinkRouteProtocol {}
 impl SupportedNetlinkProtocol for NetlinkRouteProtocol {
     type Message = RtnlMessage;
 
+    const PROTOCOL_ID: NetlinkProtocolId = StandardNetlinkProtocol::ROUTE as NetlinkProtocolId;
+
     fn socket_table() -> &'static RwMutex<ProtocolSocketTable<Self::Message>> {
         &NETLINK_SOCKET_TABLE.get().unwrap().route
     }
@@ -81,6 +85,9 @@ pub(crate) enum NetlinkUeventProtocol {}
 
 impl SupportedNetlinkProtocol for NetlinkUeventProtocol {
     type Message = UeventMessage;
+
+    const PROTOCOL_ID: NetlinkProtocolId =
+        StandardNetlinkProtocol::KOBJECT_UEVENT as NetlinkProtocolId;
 
     fn socket_table() -> &'static RwMutex<ProtocolSocketTable<Self::Message>> {
         &NETLINK_SOCKET_TABLE.get().unwrap().uevent
@@ -135,7 +142,7 @@ impl<Message: 'static> ProtocolSocketTable<Message> {
         };
 
         if self.unicast_sockets.contains_key(&port) {
-            return_errno_with_message!(Errno::EADDRINUSE, "the netlink port is already in use");
+            return Err(errno!(EADDRINUSE, "the netlink port is already in use"));
         }
 
         self.unicast_sockets.insert(port, receiver);

@@ -34,8 +34,12 @@ ostd-test.workspace = true
 serde.workspace = true
 snafu.workspace = true
 spin.workspace = true
+<<<<<<< HEAD
 smallvec.workspace = true
 tinyvec = { workspace = true, optional = true }
+=======
+uart_16550.workspace = true
+>>>>>>> upstream/main
 zerocopy.workspace = true
 hashbrown.workspace = true
 
@@ -72,6 +76,7 @@ unwinding = { workspace = true, features = ["fde-static"] }
 
 [target.loongarch64-unknown-none-softfloat.dependencies]
 fdt.workspace = true
+int-to-c-enum.workspace = true
 loongArch64.workspace = true
 unwinding = { workspace = true, features = ["fde-gnu-eh-frame-hdr"] }
 
