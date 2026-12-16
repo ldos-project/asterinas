@@ -187,6 +187,67 @@ jobs:
               echo "### Upstream sync: conflicts (\`${base:0:9}..${new:0:9}\`)"
               echo "$(git rev-list --count HEAD..upstream/main) upstream commits; merge needs manual resolution."
               echo
+              echo "Conflicted files:"
+              echo '```'
+              cat "$RUNNER_TEMP/conflicts.txt"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "::warning::Upstream merge has conflicts; a draft PR with conflict markers will be created."
+          else
+            echo "status=clean" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Commit merge
+        id: commit
+        if: steps.merge.outputs.status == 'clean' || steps.merge.outputs.status == 'conflict'
+        run: |
+          msg="Merge upstream commits ${{ steps.merge.outputs.range }}"
+          if [ "${{ steps.merge.outputs.status }}" = "conflict" ]; then
+            msg="$msg (with unresolved conflicts)"
+            git add -A   # commits conflict markers as-is
+          fi
+          git commit -q -m "$msg"
+          echo "merge_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          git log --oneline -1
+
+      - name: Resolve conflicts with mergiraf
+        # Second commit on top of the merge commit, so the PR shows exactly what mergiraf changed.
+        if: steps.merge.outputs.status == 'conflict'
+        run: |
+          : > "$RUNNER_TEMP/mergiraf-solved.txt"
+          : > "$RUNNER_TEMP/remaining-conflicts.txt"
+          while IFS= read -r f; do
+            [ -f "$f" ] && grep -qE '^<<<<<<<( |$)' "$f" || continue
+            mergiraf solve --keep-backup=false "$f" || true
+            if grep -qE '^<<<<<<<( |$)' "$f"; then
+              echo "$f" >> "$RUNNER_TEMP/remaining-conflicts.txt"
+            else
+              echo "$f" >> "$RUNNER_TEMP/mergiraf-solved.txt"
+            fi
+          done < "$RUNNER_TEMP/conflicts.txt"
+          if ! git diff --quiet; then
+            git add -A
+            git commit -q -m "Resolve conflicts with mergiraf"
+          fi
+          git log --oneline -2
+
+      - name: Push and open/update PR
+        if: (steps.merge.outputs.status == 'clean' || steps.merge.outputs.status == 'conflict') && env.DRY_RUN != 'true'
+        run: |
+          git push --force origin "HEAD:refs/heads/$SYNC_BRANCH"
+
+          status="${{ steps.merge.outputs.status }}"
+          ours="${{ steps.merge.outputs.ours }}"
+          theirs="${{ steps.merge.outputs.theirs }}"
+          {
+            echo "Automated nightly merge of [asterinas/asterinas](https://github.com/asterinas/asterinas) \`main\` (\`${{ steps.merge.outputs.range }}\`)."
+            echo
+            if [ "$status" = "clean" ]; then
+              echo "The merge was conflict-free after rewriting Docker image refs with \`tools/merge-tool/resolve_image_conflicts.py\`."
+            else
+              echo "> [!WARNING]"
+              echo "> **This merge has conflicts.** Git's conflict markers are committed as-is in the merge commit, then mergiraf's resolutions in a second commit (draft PR; CI may fail while conflicts remain)."
+              echo
               echo "Files that conflicted in the merge:"
               echo '```'
               cat "$RUNNER_TEMP/conflicts.txt"
