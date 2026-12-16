@@ -12,10 +12,13 @@ edition.workspace = true
 proc-macro = true
 
 [dependencies]
+prettyplease.workspace = true
 proc-macro2.workspace = true
 quote.workspace = true
 rand = { workspace = true, features = ["thread_rng"] }
 syn.workspace = true
+heck = "0.5.0"
+serde_json = "1.0"
 
 [lints]
 workspace = true

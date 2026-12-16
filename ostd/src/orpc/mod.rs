@@ -8,6 +8,6 @@ pub mod path;
 pub mod serialization;
 pub mod sync;
 
-pub use orpc_macros::{TupleSerialize, trace_methods};
+pub use ostd_macros::{TupleSerialize, trace_methods};
 
 mod tuple_serialize_test;

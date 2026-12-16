@@ -69,7 +69,13 @@ impl PmuServer {
                 miss_all_tlb,
             };
 
-            trace_structured_data!({ pmu.dtlb_miss_count }, misses, DtlbMisses, length = 32);
+            trace_structured_data!(
+                { pmu.dtlb_miss_count },
+                misses,
+                DtlbMisses,
+                length = 32,
+                docs = "Data TLB miss counts"
+            );
         }
     }
 }

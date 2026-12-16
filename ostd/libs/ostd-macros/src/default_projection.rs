@@ -7,23 +7,37 @@ use syn::{
     spanned::Spanned as _,
 };
 
+use crate::metadata;
+
 pub(crate) fn derive(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
-    expand(input)
-        .unwrap_or_else(syn::Error::into_compile_error)
-        .into()
+    let result = expand(&input).and_then(|(tokens, generated)| {
+        if let Some(definition) = generated {
+            let name = format_ident!("{}DefaultProjection", input.ident);
+            metadata::record_type(&input, || Some(name.to_string()))?;
+            metadata::record_projection(&input, &name, definition)?;
+        } else {
+            metadata::record_type(&input, || Some("::ostd::orpc::oqueue::OID".to_owned()))?;
+        }
+        Ok(tokens)
+    });
+    result.unwrap_or_else(syn::Error::into_compile_error).into()
 }
 
-fn expand(input: DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
-    let name = input.ident;
-    let generics = input.generics;
+fn expand(
+    input: &DeriveInput,
+) -> syn::Result<(proc_macro2::TokenStream, Option<proc_macro2::TokenStream>)> {
+    let name = &input.ident;
+    let generics = &input.generics;
+    let visibility = &input.vis;
 
-    match input.data {
-        Data::Struct(data) => expand_struct(&name, &generics, data.fields, input.vis),
-        Data::Enum(data) => expand_enum(&name, &generics, data.variants, input.vis),
+    match &input.data {
+        Data::Struct(data) => expand_struct(name, generics, &data.fields, visibility),
+        Data::Enum(data) => expand_enum(name, generics, &data.variants, visibility),
         // A union has no discriminant that identifies which field is initialized.
-        Data::Union(_) => Ok(expand_opaque(&name, &generics)),
+        Data::Union(_) => return Ok((expand_opaque(name, generics), None)),
     }
+    .map(|(tokens, definition)| (tokens, Some(definition)))
 }
 
 fn expand_opaque(name: &syn::Ident, generics: &syn::Generics) -> proc_macro2::TokenStream {
@@ -44,9 +58,9 @@ fn expand_opaque(name: &syn::Ident, generics: &syn::Generics) -> proc_macro2::To
 fn expand_struct(
     name: &syn::Ident,
     generics: &syn::Generics,
-    fields: Fields,
-    visibility: syn::Visibility,
-) -> syn::Result<proc_macro2::TokenStream> {
+    fields: &Fields,
+    visibility: &syn::Visibility,
+) -> syn::Result<(proc_macro2::TokenStream, proc_macro2::TokenStream)> {
     let default_projection: syn::Path = parse_quote!(::ostd::orpc::oqueue::DefaultProjection);
     let projection_name = format_ident!("{}DefaultProjection", name);
     let mut projection_bounds = generics.clone();
@@ -56,7 +70,7 @@ fn expand_struct(
     let mut tuple_fields = Vec::new();
     let mut tuple_initializers = Vec::new();
     let mut projected_types = Vec::new();
-    match &fields {
+    match fields {
         Fields::Named(fields) => {
             for field in &fields.named {
                 let ident = field.ident.as_ref().unwrap();
@@ -70,7 +84,8 @@ fn expand_struct(
                     continue;
                 };
                 projected_types.push(projected_ty.clone());
-                named_fields.push(quote!(#ident: #projected_ty));
+                let docs = metadata::docs(&field.attrs);
+                named_fields.push(quote!(#[doc = #docs] #ident: #projected_ty));
                 named_initializers.push(quote!(#ident: #initializer));
             }
         }
@@ -87,7 +102,8 @@ fn expand_struct(
                     continue;
                 };
                 projected_types.push(projected_ty.clone());
-                tuple_fields.push(projected_ty);
+                let docs = metadata::docs(&field.attrs);
+                tuple_fields.push(quote!(#[doc = #docs] #projected_ty));
                 tuple_initializers.push(initializer);
             }
         }
@@ -100,7 +116,7 @@ fn expand_struct(
     let (helper_impl_generics, helper_type_generics, helper_where_clause) =
         helper_generics.split_for_impl();
 
-    let (projection_definition, projection_construction) = match &fields {
+    let (projection_definition, projection_construction) = match fields {
         Fields::Named(_) => (
             quote! {
                 #visibility struct #projection_name #helper_generics #helper_where_clause {
@@ -111,9 +127,9 @@ fn expand_struct(
         ),
         Fields::Unnamed(_) => (
             quote! {
-                #visibility struct #projection_name #helper_generics #helper_where_clause (
+                #visibility struct #projection_name #helper_generics (
                     #(#tuple_fields,)*
-                );
+                ) #helper_where_clause;
             },
             quote!(#projection_name(#(#tuple_initializers,)*)),
         ),
@@ -124,7 +140,7 @@ fn expand_struct(
     };
     let output_type = quote!(#projection_name #helper_type_generics);
 
-    Ok(quote! {
+    let tokens = quote! {
         #[doc(hidden)]
         #[derive(::serde::Serialize)]
         #[serde(bound(serialize = #serde_bound))]
@@ -145,15 +161,16 @@ fn expand_struct(
                 #projection_construction
             }
         }
-    })
+    };
+    Ok((tokens, projection_definition))
 }
 
 fn expand_enum(
     name: &syn::Ident,
     generics: &syn::Generics,
-    variants: syn::punctuated::Punctuated<syn::Variant, syn::Token![,]>,
-    visibility: syn::Visibility,
-) -> syn::Result<proc_macro2::TokenStream> {
+    variants: &syn::punctuated::Punctuated<syn::Variant, syn::Token![,]>,
+    visibility: &syn::Visibility,
+) -> syn::Result<(proc_macro2::TokenStream, proc_macro2::TokenStream)> {
     let default_projection: syn::Path = parse_quote!(::ostd::orpc::oqueue::DefaultProjection);
     let projection_name = format_ident!("{}DefaultProjection", name);
     let mut projection_bounds = generics.clone();
@@ -162,10 +179,11 @@ fn expand_enum(
     let mut projected_types = Vec::new();
 
     for variant in variants {
-        let variant_name = variant.ident;
-        match variant.fields {
+        let variant_name = &variant.ident;
+        let docs = metadata::docs(&variant.attrs);
+        match &variant.fields {
             Fields::Unit => {
-                projection_variants.push(quote!(#variant_name));
+                projection_variants.push(quote!(#[doc = #docs] #variant_name));
                 match_arms.push(quote! {
                     Self::#variant_name => #projection_name::#variant_name
                 });
@@ -185,7 +203,8 @@ fn expand_enum(
                     )?;
                     if let Some((projected_ty, initializer)) = projected {
                         projected_types.push(projected_ty.clone());
-                        projected_field_types.push(projected_ty);
+                        let docs = metadata::docs(&field.attrs);
+                        projected_field_types.push(quote!(#[doc = #docs] #projected_ty));
                         bindings.push(quote!(#binding));
                         projected_field_values.push(initializer);
                     } else {
@@ -194,7 +213,7 @@ fn expand_enum(
                 }
 
                 projection_variants.push(quote!(
-                    #variant_name(#(#projected_field_types),*)
+                    #[doc = #docs] #variant_name(#(#projected_field_types),*)
                 ));
                 match_arms.push(quote! {
                     Self::#variant_name(#(#bindings),*) => {
@@ -207,18 +226,19 @@ fn expand_enum(
                 let mut bindings = Vec::new();
                 let mut initializers = Vec::new();
 
-                for field in fields.named {
+                for field in &fields.named {
                     let ident = field.ident.as_ref().unwrap();
                     let binding = format_ident!("__field_{}", ident);
                     let projected = project_field(
-                        &field,
+                        field,
                         quote!(#binding),
                         &mut projection_bounds,
                         &default_projection,
                     )?;
                     if let Some((projected_ty, initializer)) = projected {
                         projected_types.push(projected_ty.clone());
-                        projected_fields.push(quote!(#ident: #projected_ty));
+                        let docs = metadata::docs(&field.attrs);
+                        projected_fields.push(quote!(#[doc = #docs] #ident: #projected_ty));
                         bindings.push(quote!(#ident: #binding));
                         initializers.push(quote!(#ident: #initializer));
                     } else {
@@ -227,7 +247,7 @@ fn expand_enum(
                 }
 
                 projection_variants.push(quote! {
-                    #variant_name { #(#projected_fields,)* }
+                    #[doc = #docs] #variant_name { #(#projected_fields,)* }
                 });
                 match_arms.push(quote! {
                     Self::#variant_name { #(#bindings,)* } => {
@@ -245,13 +265,16 @@ fn expand_enum(
         helper_generics.split_for_impl();
     let output_type = quote!(#projection_name #helper_type_generics);
 
-    Ok(quote! {
-        #[doc(hidden)]
-        #[derive(::serde::Serialize)]
-        #[serde(bound(serialize = #serde_bound))]
+    let projection_definition = quote! {
         #visibility enum #projection_name #helper_generics #helper_where_clause {
             #(#projection_variants,)*
         }
+    };
+    let tokens = quote! {
+        #[doc(hidden)]
+        #[derive(::serde::Serialize)]
+        #[serde(bound(serialize = #serde_bound))]
+        #projection_definition
 
         impl #helper_impl_generics ::core::clone::Clone for #projection_name #helper_type_generics #helper_where_clause {
             fn clone(&self) -> Self {
@@ -270,7 +293,8 @@ fn expand_enum(
                 }
             }
         }
-    })
+    };
+    Ok((tokens, projection_definition))
 }
 
 fn projection_generics(
@@ -525,10 +549,44 @@ fn project_field(
 
 pub(crate) fn projectable_derive(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
+    if let Err(error) = metadata::record_type(&input, || Some("self".to_owned())) {
+        return error.into_compile_error().into();
+    }
     let name = input.ident;
     let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
     quote! {
         impl #impl_generics ::ostd::orpc::oqueue::Projectable for #name #ty_generics #where_clause {}
     }
     .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn projected_tuple_metadata_numbers_surviving_fields() {
+        let struct_input = parse_quote! {
+            struct Message(#[projection(omit)] Vec<u8>, /// Kept field.
+                u32);
+        };
+        let enum_input = parse_quote! {
+            enum Message { Tuple(#[projection(omit)] Vec<u8>, u32) }
+        };
+        let shape = |input| {
+            let (_, definition) = expand(&input).unwrap();
+            let projection: DeriveInput = syn::parse2(definition.unwrap()).unwrap();
+            metadata::build_shape(&projection.data)
+        };
+        let struct_shape = shape(struct_input);
+        let enum_shape = shape(enum_input);
+        for fields in [
+            &struct_shape["fields"],
+            &enum_shape["cases"]["Tuple"]["fields"],
+        ] {
+            assert_eq!(fields.as_object().unwrap().len(), 1);
+            assert!(fields["0"]["type"].as_str().unwrap().contains("u32"));
+        }
+        assert_eq!(struct_shape["fields"]["0"]["docs"], "Kept field.");
+    }
 }

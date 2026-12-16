@@ -4,7 +4,7 @@
 
 use core::marker::PhantomData;
 
-pub use orpc_macros::Element;
+pub use ostd_macros::Element;
 
 /// A trait for types which encapsulate a element type [`Self::Element`]. This wrapper is required
 /// for types with lifetime parameters. You should never have to implement this trait yourself. It
