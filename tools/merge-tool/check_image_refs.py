@@ -43,6 +43,8 @@ VAR_TAG_RE = re.compile(r"^\$")
 ALLOWLIST = {
     # Upstream CoCo how-to; we do not build or publish a coco image.
     "book/src/kernel/vm-based-containers/coco.md",
+    # This script's own docs quote upstream image names as examples of what it rejects.
+    "tools/merge-tool/check_image_refs.py",
 }
 
 
