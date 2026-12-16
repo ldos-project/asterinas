@@ -365,10 +365,10 @@ impl Dentry {
         debug_assert_eq!(self.dir_state.is_some(), self.type_ == InodeType::Dir);
 
         let Some(dir_state) = &self.dir_state else {
-            return_errno_with_message!(
-                Errno::ENOTDIR,
+            return Err(errno!(
+                ENOTDIR,
                 "the dentry is not related to a directory inode"
-            );
+            ));
         };
 
         Ok(DirDentry {
@@ -411,18 +411,28 @@ impl DirDentry<'_> {
         Ok(self.insert_positive_child(&mut children, name, new_child))
     }
 
+    fn validate_name_len(&self, name: &str) -> Result<()> {
+        let max_namelen = self.inode.fs().max_name_len();
+        if name.len() > max_namelen {
+            return Err(errno!(ENAMETOOLONG, "the path name is too long"));
+        }
+        Ok(())
+    }
+
     /// Validates that `name` is absent and keeps that result stable for creation.
     fn validate_child_absent<'a>(
         &'a self,
         name: &str,
     ) -> Result<RwMutexUpgradeableGuard<'a, DentryChildren>> {
+        self.validate_name_len(name)?;
+
         let mut children = self.children.upread();
 
         if let Some(cached_entry) = children.find(name) {
             if self.revalidate_cached_entry(name, &cached_entry) {
                 return match cached_entry {
                     CachedDentry::Positive { .. } => {
-                        return_errno_with_message!(Errno::EEXIST, "the dentry already exists")
+                        return Err(errno!(EEXIST, "the dentry already exists"));
                     }
                     CachedDentry::Negative => Ok(children),
                 };
@@ -441,7 +451,7 @@ impl DirDentry<'_> {
                 );
                 let mut children_for_update = children.upgrade();
                 self.insert_positive_child(&mut children_for_update, name, existing_child);
-                return_errno_with_message!(Errno::EEXIST, "the dentry already exists");
+                Err(errno!(EEXIST, "the dentry already exists"))
             }
             Err(error) if error.error() == Errno::ENOENT => Ok(children),
             Err(error) => Err(error),
@@ -501,12 +511,12 @@ impl DirDentry<'_> {
             if !self.revalidate_cached_entry(name, &cached_entry) {
                 let _ = children.remove(name);
             } else if cached_entry.is_mountpoint() {
-                return_errno_with_message!(Errno::EBUSY, "dentry is mountpoint");
+                return Err(errno!(EBUSY, "dentry is mountpoint"));
             } else {
                 return match cached_entry {
                     CachedDentry::Positive { dentry } => Ok(dentry),
                     CachedDentry::Negative => {
-                        return_errno_with_message!(Errno::ENOENT, "found a negative dentry")
+                        return Err(errno!(ENOENT, "found a negative dentry"));
                     }
                 };
             }
@@ -563,6 +573,7 @@ impl DirDentry<'_> {
     /// [`super::PathResolver::lookup_at_path`].
     pub(in crate::fs) fn lookup_child(&self, name: &str) -> Result<Arc<Dentry>> {
         debug_assert!(!is_dot_or_dotdot(name));
+        self.validate_name_len(name)?;
 
         let mut children = self.children.upread();
 
@@ -572,7 +583,7 @@ impl DirDentry<'_> {
                 return match cached_entry {
                     CachedDentry::Positive { dentry } => Ok(dentry),
                     CachedDentry::Negative => {
-                        return_errno_with_message!(Errno::ENOENT, "found a negative dentry")
+                        return Err(errno!(ENOENT, "found a negative dentry"));
                     }
                 };
             }
@@ -657,7 +668,7 @@ impl DirDentry<'_> {
     /// Deletes a `Dentry` by `unlink()` the inner inode.
     pub(in crate::fs) fn unlink(&self, name: &str) -> Result<()> {
         if is_dot_or_dotdot(name) {
-            return_errno_with_message!(Errno::EISDIR, "unlink on . or ..");
+            return Err(errno!(EISDIR, "unlink on . or .."));
         }
 
         let dir_inode = self.inode();
@@ -688,10 +699,10 @@ impl DirDentry<'_> {
     /// Deletes a directory `Dentry` by `rmdir()` the inner inode.
     pub(in crate::fs) fn rmdir(&self, name: &str) -> Result<()> {
         if is_dot(name) {
-            return_errno_with_message!(Errno::EINVAL, "rmdir on .");
+            return Err(errno!(EINVAL, "rmdir on ."));
         }
         if is_dotdot(name) {
-            return_errno_with_message!(Errno::ENOTEMPTY, "rmdir on ..");
+            return Err(errno!(ENOTEMPTY, "rmdir on .."));
         }
 
         let dir_inode = self.inode();
@@ -723,6 +734,8 @@ impl DirDentry<'_> {
         name: &str,
         remove_child_fn: impl FnOnce(&dyn Inode, &Dentry) -> Result<()>,
     ) -> Result<Arc<Dentry>> {
+        self.validate_name_len(name)?;
+
         let dir_inode = self.inode();
         let mut children = self.children.upread();
         let cached_child = match children.find(name) {
@@ -735,13 +748,13 @@ impl DirDentry<'_> {
             }
             Some(cached_entry) => {
                 if cached_entry.is_mountpoint() {
-                    return_errno_with_message!(Errno::EBUSY, "dentry is mountpoint");
+                    return Err(errno!(EBUSY, "dentry is mountpoint"));
                 }
 
                 match cached_entry {
                     CachedDentry::Positive { dentry } => Some(dentry),
                     CachedDentry::Negative => {
-                        return_errno_with_message!(Errno::ENOENT, "found a negative dentry")
+                        return Err(errno!(ENOENT, "found a negative dentry"));
                     }
                 }
             }
@@ -776,22 +789,20 @@ impl DirDentry<'_> {
         mode: RenameMode,
     ) -> Result<()> {
         if is_dot_or_dotdot(old_name) {
-            return_errno_with_message!(Errno::EBUSY, "old_name is . or ..");
+            return Err(errno!(EBUSY, "old_name is . or .."));
         }
         if is_dot_or_dotdot(new_name) {
             if mode == RenameMode::NoReplace {
-                return_errno_with_message!(Errno::EEXIST, "new_name is . or ..");
+                return Err(errno!(EEXIST, "new_name is . or .."));
             } else {
-                return_errno_with_message!(Errno::EBUSY, "new_name is . or ..");
+                return Err(errno!(EBUSY, "new_name is . or .."));
             }
         }
 
-        let old_dir_inode = self.inode();
+        self.validate_name_len(old_name)?;
+        new_dir.validate_name_len(new_name)?;
 
-        let max_namelen = old_dir_inode.fs().sb().namelen;
-        if old_name.len() > max_namelen || new_name.len() > max_namelen {
-            return_errno_with_message!(Errno::ENAMETOOLONG, "old_name or new_name is too long");
-        }
+        let old_dir_inode = self.inode();
 
         if core::ptr::eq(self.inner, new_dir.inner) {
             // The two are the same dentry, we just modify the name
@@ -799,7 +810,7 @@ impl DirDentry<'_> {
                 match mode {
                     RenameMode::Replace | RenameMode::Exchange => return Ok(()),
                     RenameMode::NoReplace => {
-                        return_errno_with_message!(Errno::EEXIST, "the new path already exists");
+                        return Err(errno!(EEXIST, "the new path already exists"));
                     }
                 }
             }
@@ -935,7 +946,7 @@ impl DirDentry<'_> {
         new_dentry: Option<&Arc<Dentry>>,
     ) -> Result<()> {
         if old_dentry.type_() == InodeType::Dir && new_dir.is_equal_or_descendant_of(old_dentry) {
-            return_errno_with_message!(Errno::EINVAL, "the new path is inside the old directory");
+            return Err(errno!(EINVAL, "the new path is inside the old directory"));
         }
 
         if mode == RenameMode::Exchange
@@ -943,7 +954,7 @@ impl DirDentry<'_> {
             && new_dentry.type_() == InodeType::Dir
             && old_dir.is_equal_or_descendant_of(new_dentry)
         {
-            return_errno_with_message!(Errno::EINVAL, "the old path is inside the new directory");
+            return Err(errno!(EINVAL, "the old path is inside the new directory"));
         }
 
         Ok(())
@@ -952,10 +963,10 @@ impl DirDentry<'_> {
     fn check_rename_mode(mode: RenameMode, new_dentry: Option<&Arc<Dentry>>) -> Result<()> {
         match mode {
             RenameMode::NoReplace if new_dentry.is_some() => {
-                return_errno_with_message!(Errno::EEXIST, "the new path already exists");
+                Err(errno!(EEXIST, "the new path already exists"))
             }
             RenameMode::Exchange if new_dentry.is_none() => {
-                return_errno_with_message!(Errno::ENOENT, "the new path does not exist");
+                Err(errno!(ENOENT, "the new path does not exist"))
             }
             _ => Ok(()),
         }

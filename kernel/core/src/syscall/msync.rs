@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0
 
+use core::ops::Range;
+
 use align_ext::AlignExt;
 use ostd::ignore_err;
 
 use super::SyscallReturn;
 use crate::{
-    fs::file::SyncMode, prelude::*, thread::kernel_thread::ThreadOptions, vm::vmar::VMAR_CAP_ADDR,
+    fs::file::SyncMode,
+    prelude::*,
+    vm::vmar::{VMAR_CAP_ADDR, Vmar},
 };
 
 pub(super) fn sys_msync(
@@ -14,19 +18,18 @@ pub(super) fn sys_msync(
     flag: i32,
     ctx: &Context,
 ) -> Result<SyscallReturn> {
-    let flags = MsyncFlags::from_bits(flag)
-        .ok_or_else(|| Error::with_message(Errno::EINVAL, "invalid flags"))?;
+    let flags = MsyncFlags::from_bits(flag).ok_or_else(|| errno!(EINVAL, "invalid flags"))?;
     debug!("addr = 0x{:x}, len = {}, flags = {:?}", addr, len, flags);
 
     if flags.contains(MsyncFlags::MS_ASYNC | MsyncFlags::MS_SYNC) {
-        return_errno_with_message!(
-            Errno::EINVAL,
+        return Err(errno!(
+            EINVAL,
             "MS_ASYNC and MS_SYNC cannot be specified together"
-        );
+        ));
     }
 
     if !addr.is_multiple_of(PAGE_SIZE) {
-        return_errno_with_message!(Errno::EINVAL, "the mapping address is not aligned");
+        return Err(errno!(EINVAL, "the mapping address is not aligned"));
     }
     if len == 0 {
         return Ok(SyscallReturn::Return(0));
@@ -34,42 +37,65 @@ pub(super) fn sys_msync(
     if VMAR_CAP_ADDR.checked_sub(addr).is_none_or(|gap| gap < len) {
         // FIXME: Linux returns `ENOMEM` if `(addr + len).align_up(PAGE_SIZE)` overflows. Here, we
         // perform a stricter validation.
-        return_errno_with_message!(Errno::ENOMEM, "the mapping range is not in userspace");
+        return Err(errno!(ENOMEM, "the mapping range is not in userspace"));
     }
     let addr_range = addr..(addr + len).align_up(PAGE_SIZE);
 
     let user_space = ctx.user_space();
-    let vmar = user_space.vmar();
-    let query_guard = vmar.query(addr_range.clone());
+    sync_mappings(user_space.vmar(), addr_range, flags)?;
+
+    Ok(SyscallReturn::Return(0))
+}
+
+fn sync_mappings(vmar: &Vmar, addr_range: Range<Vaddr>, flags: MsyncFlags) -> Result<()> {
+    let query_guard = vmar.query(addr_range);
 
     // Check if the range is fully mapped.
     if !query_guard.is_fully_mapped() {
-        return_errno_with_message!(
-            Errno::ENOMEM,
+        return Err(errno!(
+            ENOMEM,
             "the range contains pages that are not mapped"
-        );
+        ));
     }
 
-    // Do nothing if not file-backed, as <https://pubs.opengroup.org/onlinepubs/9699919799/> says.
-    let inodes = query_guard
+    // Linux's MS_ASYNC (also the default) neither starts I/O nor consumes errors.
+    // Reference: <https://github.com/torvalds/linux/blob/v6.12/mm/msync.c#L17-L30>.
+    if !flags.contains(MsyncFlags::MS_SYNC) {
+        return Ok(());
+    }
+
+    // Use the original open description so msync and fsync share error consumption.
+    // Private mappings do not write back to their files.
+    let files = query_guard
         .iter()
-        .filter_map(|m| m.inode().cloned())
+        .filter(|mapping| mapping.is_shared())
+        .filter_map(|mapping| mapping.file().cloned())
         .collect::<Vec<_>>();
+<<<<<<< HEAD
     let task_fn = move || {
         for inode in inodes {
             // TODO: Sync a necessary range instead of syncing the whole inode.
             ignore_err!(inode.sync(SyncMode::Full));
         }
     };
+||||||| 019cad00b
+    let task_fn = move || {
+        for inode in inodes {
+            // TODO: Sync a necessary range instead of syncing the whole inode.
+            let _ = inode.sync(SyncMode::Full);
+        }
+    };
+=======
+    // Keep the files alive without blocking concurrent mapping changes during I/O.
+    drop(query_guard);
+>>>>>>> upstream/main
 
-    // If neither MS_SYNC nor MS_ASYNC is specified, Linux defaults to MS_ASYNC behavior.
-    if flags.contains(MsyncFlags::MS_SYNC) {
-        task_fn();
-    } else {
-        ThreadOptions::new(task_fn).spawn();
+    for file in files {
+        // TODO: Sync only the mapped range instead of the whole file.
+        file.sync(SyncMode::Data)?;
     }
 
-    Ok(SyscallReturn::Return(0))
+    Ok(())
 }
 
 bitflags! {

@@ -14,7 +14,7 @@ pub(super) use self::block_ptr_tree::{BlockPtrTree, RawBlockPtrs};
 use super::io_range::{IoRange, IoRangeIter};
 use crate::{
     fs::ext2::{fs::Ext2, prelude::*},
-    vm::page_cache::PageRun,
+    vm::page_cache::{ErrorRecord, PageRun},
 };
 
 /// Bridges the inode's logical file view and the physical block device.
@@ -33,15 +33,24 @@ pub(super) struct InodeBlockManager {
     npages: AtomicUsize,
     /// File system handle for indirect I/O and BIO submission.
     fs: Weak<Ext2>,
+    local_error_record: Arc<ErrorRecord>,
+    fs_error_record: Arc<ErrorRecord>,
 }
 
 impl InodeBlockManager {
     /// Creates a new block manager wrapping the given block-pointer tree.
     pub(super) fn new(block_ptr_tree: BlockPtrTree, fs: Weak<Ext2>, npages: usize) -> Self {
+        let fs_error_record = fs
+            .upgrade()
+            .expect("the filesystem must be alive while creating an inode")
+            .fs_error_record()
+            .clone();
         Self {
             block_ptr_tree: RwMutex::new(block_ptr_tree),
             npages: AtomicUsize::new(npages),
             fs,
+            local_error_record: Arc::new(ErrorRecord::default()),
+            fs_error_record,
         }
     }
 
@@ -49,7 +58,7 @@ impl InodeBlockManager {
     pub(super) fn fs(&self) -> Result<Arc<Ext2>> {
         self.fs
             .upgrade()
-            .ok_or_else(|| Error::with_message(Errno::EIO, "filesystem already dropped"))
+            .ok_or_else(|| errno!(EIO, "filesystem already dropped"))
     }
 
     /// Looks up a single logical block -> physical block.
@@ -108,9 +117,9 @@ impl InodeBlockManager {
         let mut current_block = start_block;
         while current_block < end_block {
             let iblock = Iblock::try_from(current_block)
-                .map_err(|_| Error::with_message(Errno::EINVAL, "logical block number overflow"))?;
+                .map_err(|_| errno!(EINVAL, "logical block number overflow"))?;
             let remaining = u32::try_from(end_block - current_block)
-                .map_err(|_| Error::with_message(Errno::EINVAL, "block range length overflow"))?;
+                .map_err(|_| errno!(EINVAL, "block range length overflow"))?;
 
             let block_range = tree.resolve_block_range(&fs, iblock, remaining)?;
             match block_range {
@@ -134,6 +143,14 @@ impl InodeBlockManager {
 }
 
 impl BlockAsPageCacheBackend for InodeBlockManager {
+    fn local_error_record(&self) -> Option<&Arc<ErrorRecord>> {
+        Some(&self.local_error_record)
+    }
+
+    fn fs_error_record(&self) -> &Arc<ErrorRecord> {
+        &self.fs_error_record
+    }
+
     fn submit_read_bio(
         &self,
         idx: usize,
@@ -142,7 +159,7 @@ impl BlockAsPageCacheBackend for InodeBlockManager {
         io_batch: &mut IoBatch,
     ) -> Result<()> {
         if idx >= self.npages.load(Ordering::Acquire) {
-            return_errno_with_message!(Errno::EINVAL, "invalid read size");
+            return Err(errno!(EINVAL, "invalid read size"));
         }
         let iblock = idx as Iblock;
         match self.lookup_block(iblock)? {
@@ -162,7 +179,7 @@ impl BlockAsPageCacheBackend for InodeBlockManager {
         let start_idx = pages.start_idx();
         let end_idx = start_idx + pages.len();
         if end_idx > self.npages.load(Ordering::Acquire) {
-            return_errno_with_message!(Errno::EINVAL, "invalid read size");
+            return Err(errno!(EINVAL, "invalid read size"));
         }
 
         let iblock_range = start_idx as Iblock..end_idx as Iblock;
@@ -201,7 +218,7 @@ impl BlockAsPageCacheBackend for InodeBlockManager {
         io_batch: &mut IoBatch,
     ) -> Result<()> {
         if idx >= self.npages.load(Ordering::Acquire) {
-            return_errno_with_message!(Errno::EINVAL, "invalid write size");
+            return Err(errno!(EINVAL, "invalid write size"));
         }
         let iblock = idx as Iblock;
         let fs = self.fs()?;
@@ -231,7 +248,7 @@ impl BlockAsPageCacheBackend for InodeBlockManager {
         let start_idx = pages.start_idx();
         let end_idx = start_idx + pages.len();
         if end_idx > self.npages.load(Ordering::Acquire) {
-            return_errno_with_message!(Errno::EINVAL, "invalid write size");
+            return Err(errno!(EINVAL, "invalid write size"));
         }
         self.allocate_range_blocks(start_idx, end_idx)?;
         let iblock_range = start_idx as Iblock..end_idx as Iblock;
@@ -246,14 +263,12 @@ impl BlockAsPageCacheBackend for InodeBlockManager {
                         fs.block_device(),
                         Bid::new(device_range.start as u64),
                         range_len,
+                        self,
                         io_batch,
                     )?;
                 }
                 IoRange::Hole(_) => {
-                    return_errno_with_message!(
-                        Errno::EIO,
-                        "unexpected hole after writeback allocation"
-                    );
+                    return Err(errno!(EIO, "unexpected hole after writeback allocation"));
                 }
             }
         }

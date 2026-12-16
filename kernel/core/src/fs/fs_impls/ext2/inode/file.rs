@@ -14,23 +14,31 @@ use core::mem::DropGuard;
 use ostd::mm::io::util::HasVmReaderWriter;
 
 use super::{super::Ext2, FileFlags, Inode, InodeInner, io_range::IoRange};
-use crate::fs::{
-    ext2::{prelude::*, utils},
-    vfs::inode::FallocMode,
+use crate::{
+    fs::{
+        ext2::{prelude::*, utils},
+        vfs::inode::FallocMode,
+    },
+    vm::page_cache::Readahead,
 };
 
 impl Inode {
     /// Reads file data at `offset` through the page cache.
-    pub(in ext2) fn read_at(&self, offset: usize, writer: &mut VmWriter) -> Result<usize> {
+    pub(in ext2) fn read_at(
+        &self,
+        offset: usize,
+        writer: &mut VmWriter,
+        readahead: Option<&Readahead>,
+    ) -> Result<usize> {
         if self.type_ == InodeType::Dir {
-            return_errno!(Errno::EISDIR);
+            return Err(errno!(EISDIR));
         }
 
         if writer.avail() == 0 {
             return Ok(0);
         }
 
-        let read_len = self.inner.read().read_at(offset, writer)?;
+        let read_len = self.inner.read().read_at(offset, writer, readahead)?;
         if read_len > 0 {
             self.inner.write().set_atime(utils::now());
         }
@@ -40,7 +48,7 @@ impl Inode {
     /// Writes file data at `offset` through the page cache.
     pub(in ext2) fn write_at(&self, offset: usize, reader: &mut VmReader) -> Result<usize> {
         if self.type_ == InodeType::Dir {
-            return_errno!(Errno::EISDIR);
+            return Err(errno!(EISDIR));
         }
 
         let write_len = reader.remain();
@@ -56,13 +64,13 @@ impl Inode {
     /// Direct-I/O read path.
     pub(in ext2) fn read_direct_at(&self, offset: usize, writer: &mut VmWriter) -> Result<usize> {
         if self.type_ == InodeType::Dir {
-            return_errno!(Errno::EISDIR);
+            return Err(errno!(EISDIR));
         }
 
         let read_len = writer.avail();
         if !is_block_aligned(offset) || !is_block_aligned(read_len) {
             // TODO: Implement a fallback mechanism.
-            return_errno_with_message!(Errno::EINVAL, "not block-aligned");
+            return Err(errno!(EINVAL, "not block-aligned"));
         }
         if read_len == 0 {
             return Ok(0);
@@ -79,7 +87,7 @@ impl Inode {
     /// Direct-I/O write path with pre-allocation and rollback.
     pub(in ext2) fn write_direct_at(&self, offset: usize, reader: &mut VmReader) -> Result<usize> {
         if self.type_ == InodeType::Dir {
-            return_errno!(Errno::EISDIR);
+            return Err(errno!(EISDIR));
         }
 
         let write_len = reader.remain();
@@ -88,7 +96,7 @@ impl Inode {
         }
         if !is_block_aligned(offset) || !is_block_aligned(write_len) {
             // TODO: Implement a fallback mechanism.
-            return_errno_with_message!(Errno::EINVAL, "not block-aligned");
+            return Err(errno!(EINVAL, "not block-aligned"));
         }
 
         let fs = self.fs()?;
@@ -99,23 +107,23 @@ impl Inode {
     /// Truncates or extends the file to `new_size` bytes.
     pub(in ext2) fn resize(&self, new_size: usize) -> Result<()> {
         if self.type_ == InodeType::Dir {
-            return_errno!(Errno::EISDIR);
+            return Err(errno!(EISDIR));
         }
         if self.type_ != InodeType::File && self.type_ != InodeType::SymLink {
-            return_errno!(Errno::EINVAL);
+            return Err(errno!(EINVAL));
         }
 
         let fs = self.fs()?;
         let mut inner = self.inner.write();
         if inner.is_fast_symlink() && inner.file_size() != 0 {
-            return_errno!(Errno::EINVAL);
+            return Err(errno!(EINVAL));
         }
         if inner
             .desc
             .flags
             .intersects(FileFlags::APPEND_ONLY | FileFlags::IMMUTABLE)
         {
-            return_errno!(Errno::EPERM);
+            return Err(errno!(EPERM));
         }
 
         let old_size = inner.file_size();
@@ -139,7 +147,7 @@ impl Inode {
         }
         let end = offset
             .checked_add(len)
-            .ok_or_else(|| Error::with_message(Errno::EINVAL, "fallocate range overflow"))?;
+            .ok_or_else(|| errno!(EINVAL, "fallocate range overflow"))?;
         let fs = self.fs()?;
         let inner = self.inner.write();
         let old_size = inner.file_size();
@@ -160,10 +168,10 @@ impl Inode {
             }
             _ => {
                 let _ = DropGuard::dismiss(inner);
-                return_errno_with_message!(
-                    Errno::EOPNOTSUPP,
+                return Err(errno!(
+                    EOPNOTSUPP,
                     "fallocate with the specified flags is not supported"
-                );
+                ));
             }
         }
 
@@ -221,7 +229,12 @@ impl InodeInner {
     }
 
     /// Reads file data at `offset` through the inode page cache.
-    fn read_at(&self, offset: usize, writer: &mut VmWriter) -> Result<usize> {
+    fn read_at(
+        &self,
+        offset: usize,
+        writer: &mut VmWriter,
+        readahead: Option<&Readahead>,
+    ) -> Result<usize> {
         if writer.avail() == 0 {
             return Ok(0);
         }
@@ -232,8 +245,8 @@ impl InodeInner {
         }
 
         let read_len = writer.avail().min(file_size - offset);
-        writer.limit(read_len);
-        self.page_cache().read(offset, writer)?;
+        self.page_cache()
+            .read_buffered_with_len(offset, writer, read_len, readahead)?;
         Ok(read_len)
     }
 
@@ -246,7 +259,7 @@ impl InodeInner {
 
         let end = offset
             .checked_add(write_len)
-            .ok_or_else(|| Error::with_message(Errno::EINVAL, "write range overflow"))?;
+            .ok_or_else(|| errno!(EINVAL, "write range overflow"))?;
         let old_size = self.file_size();
 
         let mut this = DropGuard::new(self, |this| this.rollback_write(old_size, end));
@@ -270,11 +283,13 @@ impl InodeInner {
         }
 
         let read_len = writer.avail().min(file_size - offset);
-        writer.limit(read_len);
         let end = offset + read_len;
 
         self.page_cache().flush_range(offset..end)?;
-        self.read_direct_blocks(fs, offset, end, writer)?;
+        let mut limited_writer = writer.clone_exclusive();
+        limited_writer.limit(read_len);
+        self.read_direct_blocks(fs, offset, end, &mut limited_writer)?;
+        writer.skip(read_len);
         Ok(read_len)
     }
 
@@ -292,7 +307,7 @@ impl InodeInner {
 
         let end = offset
             .checked_add(write_len)
-            .ok_or_else(|| Error::with_message(Errno::EINVAL, "write range overflow"))?;
+            .ok_or_else(|| errno!(EINVAL, "write range overflow"))?;
         let old_size = self.file_size();
 
         let mut this = DropGuard::new(self, |this| this.rollback_write(old_size, end));
@@ -305,9 +320,17 @@ impl InodeInner {
                 .invalidate_range(discard_start_bytes..discard_end_bytes)?;
         }
 
-        this.write_direct_blocks(fs, offset, reader)?;
+        let write_result = this.write_direct_blocks(fs, offset, reader);
+
+        // Evict pages that may have been brought in by concurrent readahead.
+        // Even a failed write may have overwritten some blocks. Evict before
+        // rollback so shrinking the cache cannot dirty a stale partial page.
+        let evict_result = this.page_cache().evict_range(discard_start_bytes..end);
+        write_result?;
 
         let this = DropGuard::dismiss(this);
+        evict_result?;
+
         this.set_mtime_ctime(utils::now());
         if end > this.file_size() {
             this.set_file_size(end);
@@ -324,9 +347,9 @@ impl InodeInner {
         writer: &mut VmWriter,
     ) -> Result<()> {
         let iblock_start = Iblock::try_from(offset / BLOCK_SIZE)
-            .map_err(|_| Error::with_message(Errno::EINVAL, "logical block number overflow"))?;
+            .map_err(|_| errno!(EINVAL, "logical block number overflow"))?;
         let iblock_end = Iblock::try_from(end.div_ceil(BLOCK_SIZE))
-            .map_err(|_| Error::with_message(Errno::EINVAL, "logical block number overflow"))?;
+            .map_err(|_| errno!(EINVAL, "logical block number overflow"))?;
         let iblock_range = iblock_start..iblock_end;
         let mut range_iter = self.block_manager()?.iter_io_ranges(iblock_range);
 
@@ -361,34 +384,44 @@ impl InodeInner {
         // `end` is already checked in `InodeInner::write_direct_at`.
         let end = offset + write_len;
         let iblock_start = Iblock::try_from(offset / BLOCK_SIZE)
-            .map_err(|_| Error::with_message(Errno::EINVAL, "logical block number overflow"))?;
+            .map_err(|_| errno!(EINVAL, "logical block number overflow"))?;
         let iblock_end = Iblock::try_from(end.div_ceil(BLOCK_SIZE))
-            .map_err(|_| Error::with_message(Errno::EINVAL, "logical block number overflow"))?;
+            .map_err(|_| errno!(EINVAL, "logical block number overflow"))?;
         let iblock_range = iblock_start..iblock_end;
         let mut range_iter = self.block_manager()?.iter_io_ranges(iblock_range);
 
         let mut io_batch = IoBatch::new();
-        while let Some(range) = range_iter.next()? {
-            match range {
-                IoRange::Mapped(device_range) => {
-                    let nblocks = device_range.len();
-                    let bio_segment = BioSegment::alloc(nblocks, BioDirection::ToDevice);
-                    bio_segment.writer().unwrap().write_fallible(reader)?;
-                    fs.write_blocks_async(device_range.start, bio_segment, None, &mut io_batch)?;
-                }
-                IoRange::Hole(_) => {
-                    // `prepare_write` preallocates all blocks in the write range.
-                    // Encountering a hole here therefore indicates a bug.
-                    //
-                    // TODO: Consider removing preallocation and falling back to
-                    // buffered I/O on holes, as Linux does.
-                    return_errno_with_message!(Errno::EIO, "unexpected hole in direct write path");
+        let submission_result = (|| {
+            while let Some(range) = range_iter.next()? {
+                match range {
+                    IoRange::Mapped(device_range) => {
+                        let nblocks = device_range.len();
+                        let bio_segment = BioSegment::alloc(nblocks, BioDirection::ToDevice);
+                        bio_segment.writer().unwrap().write_fallible(reader)?;
+                        fs.write_blocks_async(
+                            device_range.start,
+                            bio_segment,
+                            None,
+                            &mut io_batch,
+                        )?;
+                    }
+                    IoRange::Hole(_) => {
+                        // `prepare_write` preallocates all blocks in the write range.
+                        // Encountering a hole here therefore indicates a bug.
+                        //
+                        // TODO: Consider removing preallocation and falling back to
+                        // buffered I/O on holes, as Linux does.
+                        return Err(errno!(EIO, "unexpected hole in direct write path"));
+                    }
                 }
             }
-        }
+            Ok(())
+        })();
 
-        io_batch.wait_all()?;
-        Ok(())
+        // Even if a later copy, lookup, or submission fails, accepted writes
+        // must finish before the caller evicts cached pages or rolls back blocks.
+        let completion_result = io_batch.wait_all().map_err(Error::from);
+        submission_result.and(completion_result)
     }
 
     fn shrink(&mut self, new_size: usize) -> Result<()> {
@@ -429,7 +462,7 @@ impl InodeInner {
             _ => u32::MAX as usize,
         };
         if new_size > max_size {
-            return_errno_with_message!(Errno::EFBIG, "inode size exceeds ext2 maximum");
+            return Err(errno!(EFBIG, "inode size exceeds ext2 maximum"));
         }
 
         Ok(())

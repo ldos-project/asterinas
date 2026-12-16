@@ -46,10 +46,24 @@ impl PciDriver for VirtioPciDriver {
         let transport: Box<dyn VirtioTransport> = match device_id.device_id {
             0x1000..0x1040 if (device.device_id().revision_id == 0) => {
                 if has_vendor_cap {
+<<<<<<< HEAD
                     let modern = VirtioPciModernTransport::new(device)?;
+||||||| 019cad00b
+                    let modern = VirtioPciModernTransport::new(device.clone())
+                        .map_err(|_| Error::ProbeFailed)?;
+=======
+                    let modern = VirtioPciModernTransport::new(device.clone())?;
+>>>>>>> upstream/main
                     Box::new(modern)
                 } else {
+<<<<<<< HEAD
                     let legacy = VirtioPciLegacyTransport::new(device)?;
+||||||| 019cad00b
+                    let legacy = VirtioPciLegacyTransport::new(device.clone())
+                        .map_err(|_| Error::ProbeFailed)?;
+=======
+                    let legacy = VirtioPciLegacyTransport::new(device.clone())?;
+>>>>>>> upstream/main
                     Box::new(legacy)
                 }
             }
@@ -57,7 +71,14 @@ impl PciDriver for VirtioPciDriver {
                 if !has_vendor_cap {
                     return Err((BusProbeError::DeviceNotMatch, device));
                 }
+<<<<<<< HEAD
                 let modern = VirtioPciModernTransport::new(device)?;
+||||||| 019cad00b
+                let modern = VirtioPciModernTransport::new(device.clone())
+                    .map_err(|_| Error::ProbeFailed)?;
+=======
+                let modern = VirtioPciModernTransport::new(device.clone())?;
+>>>>>>> upstream/main
                 Box::new(modern)
             }
             _ => return Err((BusProbeError::DeviceNotMatch, device)),

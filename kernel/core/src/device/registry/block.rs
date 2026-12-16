@@ -21,7 +21,7 @@ use crate::{
     prelude::*,
     process::signal::{PollHandle, Pollable},
     thread::kernel_thread::ThreadOptions,
-    util::ioctl::RawIoctl,
+    util::{ReadWithLen, ioctl::RawIoctl},
 };
 
 pub(super) fn init_in_first_kthread() {
@@ -156,14 +156,7 @@ impl FileOps for OpenBlockFile {
         }
 
         let read_len = total.min(device_size - offset);
-        {
-            // `VmIo::read` does not allow short writes,
-            // so the writer must be precisely limited here.
-            let mut limited_writer = writer.clone_exclusive();
-            limited_writer.limit(read_len);
-            self.0.read(offset, &mut limited_writer)?;
-        }
-        writer.skip(read_len);
+        self.0.read_with_len(offset, writer, read_len)?;
         Ok(read_len)
     }
 
@@ -180,10 +173,10 @@ impl FileOps for OpenBlockFile {
 
         let device_size = self.0.metadata().nr_sectors * SECTOR_SIZE;
         if offset >= device_size {
-            return_errno_with_message!(
-                Errno::ENOSPC,
+            return Err(errno!(
+                ENOSPC,
                 "the write offset is beyond the block device"
-            );
+            ));
         }
 
         let write_len = total.min(device_size - offset);
@@ -237,10 +230,10 @@ impl PerOpenFileOps for OpenBlockFile {
                 cmd.write(&size)?;
                 Ok(0)
             }
-            _ => return_errno_with_message!(
-                Errno::ENOTTY,
+            _ => Err(errno!(
+                ENOTTY,
                 "the ioctl command is not supported by block devices"
-            ),
+            )),
         })
     }
 
@@ -255,7 +248,7 @@ impl PerOpenFileOps for OpenBlockFile {
             BioStatus::Complete | BioStatus::NotSupported => Ok(()),
             status @ (BioStatus::NoSpace | BioStatus::IoError) => Err(status.into()),
             BioStatus::Init | BioStatus::Submit | BioStatus::Zeros => {
-                return_errno_with_message!(Errno::EIO, "invalid block device flush status")
+                Err(errno!(EIO, "invalid block device flush status"))
             }
         }
     }

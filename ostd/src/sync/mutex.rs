@@ -8,7 +8,12 @@ use core::{
 };
 
 use super::WaitQueue;
+<<<<<<< HEAD
 use crate::stack_info::StackInfo;
+||||||| 019cad00b
+=======
+use crate::task::atomic_mode;
+>>>>>>> upstream/main
 
 /// A mutex with waitqueue.
 pub struct Mutex<T: ?Sized> {
@@ -103,14 +108,27 @@ impl<T: ?Sized> Mutex<T> {
     /// Acquires the mutex.
     ///
     /// This method runs in a block way until the mutex can be acquired.
+    ///
+    /// # Panics
+    ///
+    /// This method will panic if it is executed in [atomic mode][`crate::task::atomic_mode`].
     #[track_caller]
     pub fn lock(&self) -> MutexGuard<'_, T> {
+<<<<<<< HEAD
         #[cfg(feature = "track_mutex")]
         if let Some(r) = self.try_lock() {
             return r;
         } else {
             self.report_acquire_failure();
         }
+||||||| 019cad00b
+=======
+        // Skip this check in non-debug builds to avoid overhead on the critical fast path.
+        if cfg!(debug_assertions) {
+            atomic_mode::might_sleep_or_in_bootstrap();
+        }
+
+>>>>>>> upstream/main
         self.queue.wait_until(|| self.try_lock())
     }
 
