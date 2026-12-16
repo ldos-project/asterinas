@@ -71,15 +71,15 @@ pub(crate) struct VirtioPciLegacyTransport {
 impl VirtioPciLegacyTransport {
     pub(crate) const QUEUE_ALIGN_SIZE: usize = 4096;
 
-<<<<<<< HEAD
     #[expect(clippy::result_large_err)]
     pub(super) fn new(
         mut common_device: PciCommonDevice,
+<<<<<<< HEAD
     ) -> Result<Self, (BusProbeError, PciCommonDevice)> {
 ||||||| 019cad00b
-    pub(super) fn new(common_device: Arc<PciDevice>) -> Result<Self, BusProbeError> {
+    ) -> Result<Self, BusProbeError> {
 =======
-    pub(super) fn new(common_device: Arc<PciDevice>) -> Result<Self, aster_device::common::Error> {
+    ) -> Result<Self, aster_device::common::Error> {
 >>>>>>> upstream/main
         let device_type = match common_device.device_id().device_id {
             0x1000 => VirtioDeviceType::Network,

@@ -2,20 +2,10 @@
 
 use alloc::{sync::Arc, vec::Vec};
 
-<<<<<<< HEAD
 use aster_pci::{
     PciDeviceId,
     bus::{PciDevice, PciDriver},
     common_device::PciCommonDevice,
-||||||| 019cad00b
-use aster_device::{
-    bus::Driver,
-    common::{Attr, Error, Result},
-=======
-use aster_device::{
-    bus::Driver,
-    common::{Attr, Result},
->>>>>>> upstream/main
 };
 use ostd::{bus::BusProbeError, sync::SpinLock};
 

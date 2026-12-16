@@ -49,8 +49,7 @@ impl PciDriver for VirtioPciDriver {
 <<<<<<< HEAD
                     let modern = VirtioPciModernTransport::new(device)?;
 ||||||| 019cad00b
-                    let modern = VirtioPciModernTransport::new(device.clone())
-                        .map_err(|_| Error::ProbeFailed)?;
+                    let modern = VirtioPciModernTransport::new(|_| Error::ProbeFailed)?;
 =======
                     let modern = VirtioPciModernTransport::new(device.clone())?;
 >>>>>>> upstream/main
@@ -74,8 +73,7 @@ impl PciDriver for VirtioPciDriver {
 <<<<<<< HEAD
                 let modern = VirtioPciModernTransport::new(device)?;
 ||||||| 019cad00b
-                let modern = VirtioPciModernTransport::new(device.clone())
-                    .map_err(|_| Error::ProbeFailed)?;
+                let modern = VirtioPciModernTransport::new(|_| Error::ProbeFailed)?;
 =======
                 let modern = VirtioPciModernTransport::new(device.clone())?;
 >>>>>>> upstream/main

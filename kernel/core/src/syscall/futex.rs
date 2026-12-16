@@ -108,9 +108,6 @@ pub(super) fn sys_futex(
         FutexOp::FUTEX_REQUEUE => {
 <<<<<<< HEAD
             let max_nwakes = futex_val_to_max_count(futex_val);
-            // `utime_addr` is used as the maximum number of requeues in this case.
-            // When `utime_addr` is 0 or negative, it means no requeues.
-            let max_nrequeues = (utime_addr as i32).max(0) as usize;
 ||||||| 019cad00b
             let (Ok(max_nwakes), Ok(max_nrequeues)) = (
                 usize::try_from(futex_val as i32),
@@ -118,7 +115,6 @@ pub(super) fn sys_futex(
             ) else {
                 return_errno_with_message!(Errno::EINVAL, "the count of waiters is negative");
             };
-            // Unlike `FUTEX_WAKE`, `FUTEX_REQUEUE` wakes no waiters if `max_nwakes` is 0.
 =======
             let (Ok(max_nwakes), Ok(max_nrequeues)) = (
                 usize::try_from(futex_val as i32),
@@ -126,8 +122,10 @@ pub(super) fn sys_futex(
             ) else {
                 return Err(errno!(EINVAL, "the count of waiters is negative"));
             };
-            // Unlike `FUTEX_WAKE`, `FUTEX_REQUEUE` wakes no waiters if `max_nwakes` is 0.
 >>>>>>> upstream/main
+            // `utime_addr` is used as the maximum number of requeues in this case.
+            // When `utime_addr` is 0 or negative, it means no requeues.
+            let max_nrequeues = (utime_addr as i32).max(0) as usize;
             futex_requeue(
                 futex_addr as _,
                 max_nwakes,

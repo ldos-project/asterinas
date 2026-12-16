@@ -34,13 +34,9 @@ ostd-test.workspace = true
 serde.workspace = true
 snafu.workspace = true
 spin.workspace = true
-<<<<<<< HEAD
 smallvec.workspace = true
 tinyvec = { workspace = true, optional = true }
-||||||| 019cad00b
-=======
 uart_16550.workspace = true
->>>>>>> upstream/main
 zerocopy.workspace = true
 hashbrown.workspace = true
 

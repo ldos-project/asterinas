@@ -41,23 +41,19 @@ impl Debug for NvmePciTransport {
 impl NvmePciTransport {
     /// Creates a PCI NVMe transport for `common_device`.
     ///
-<<<<<<< HEAD
     /// Returns `Err` with the device if BAR0 is unusable, too small, cannot be mapped, or MSI-X
     /// setup fails.
     #[expect(clippy::result_large_err)]
     pub(super) fn new(
         mut common_device: PciCommonDevice,
+<<<<<<< HEAD
     ) -> Result<Self, (BusProbeError, PciCommonDevice)> {
-        let Some(config_bar) = Self::check_and_acquire_bar0(&mut common_device) else {
 ||||||| 019cad00b
-    /// Returns `Err` if BAR0 is unusable, too small, cannot be mapped, or MSI-X setup fails.
-    pub(super) fn new(common_device: Arc<PciDevice>) -> Result<Self, BusProbeError> {
-        let Some(config_bar) = Self::check_and_acquire_bar0(&common_device) else {
+    ) -> Result<Self, BusProbeError> {
 =======
-    /// Returns `Err` if BAR0 is unusable, too small, cannot be mapped, or MSI-X setup fails.
-    pub(super) fn new(common_device: Arc<PciDevice>) -> Result<Self, aster_device::common::Error> {
-        let Some(config_bar) = Self::check_and_acquire_bar0(&common_device) else {
+    ) -> Result<Self, aster_device::common::Error> {
 >>>>>>> upstream/main
+        let Some(config_bar) = Self::check_and_acquire_bar0(&mut common_device) else {
             error!("BAR0 is unusable: missing, not MMIO, map failed, or too small");
 <<<<<<< HEAD
             return Err((BusProbeError::ConfigurationSpaceError, common_device));

@@ -267,15 +267,15 @@ impl VirtioTransport for VirtioPciModernTransport {
 }
 
 impl VirtioPciModernTransport {
-<<<<<<< HEAD
     #[expect(clippy::result_large_err)]
     pub(super) fn new(
         mut common_device: PciCommonDevice,
+<<<<<<< HEAD
     ) -> Result<Self, (BusProbeError, PciCommonDevice)> {
 ||||||| 019cad00b
-    pub(super) fn new(common_device: Arc<PciDevice>) -> Result<Self, BusProbeError> {
+    ) -> Result<Self, BusProbeError> {
 =======
-    pub(super) fn new(common_device: Arc<PciDevice>) -> Result<Self, aster_device::common::Error> {
+    ) -> Result<Self, aster_device::common::Error> {
 >>>>>>> upstream/main
         let device_id = common_device.device_id().device_id;
         let device_type_value = if device_id <= 0x1040 {
@@ -288,13 +288,7 @@ impl VirtioPciModernTransport {
             Ok(device) => device,
             Err(_) => {
                 warn!("Unrecognized virtio-pci device ID: {:x?}", device_id);
-<<<<<<< HEAD
-                return Err((BusProbeError::DeviceNotMatch, common_device));
-||||||| 019cad00b
-                return Err(BusProbeError::DeviceNotMatch);
-=======
-                return Err(aster_device::common::Error::ProbeFailed);
->>>>>>> upstream/main
+                return Err((aster_device::common::Error::ProbeFailed, common_device));
             }
         };
 

@@ -86,31 +86,15 @@ mod private {
 #[trace_methods]
 pub(crate) trait Socket: private::SocketPrivate + Send + Sync {
     /// Assigns the specified address to the socket.
-<<<<<<< HEAD
     #[trace]
     fn bind(&self, #[trace(only = call)] _socket_addr: SocketAddr) -> Result<()> {
-        return_errno_with_message!(Errno::EOPNOTSUPP, "bind() is not supported");
-||||||| 019cad00b
-    fn bind(&self, _socket_addr: SocketAddr) -> Result<()> {
-        return_errno_with_message!(Errno::EOPNOTSUPP, "bind() is not supported");
-=======
-    fn bind(&self, _socket_addr: SocketAddr) -> Result<()> {
         Err(errno!(EOPNOTSUPP, "bind() is not supported"))
->>>>>>> upstream/main
     }
 
     /// Builds a connection for the given address
-<<<<<<< HEAD
     #[trace]
     fn connect(&self, #[trace(only = call)] _socket_addr: SocketAddr) -> Result<()> {
-        return_errno_with_message!(Errno::EOPNOTSUPP, "connect() is not supported");
-||||||| 019cad00b
-    fn connect(&self, _socket_addr: SocketAddr) -> Result<()> {
-        return_errno_with_message!(Errno::EOPNOTSUPP, "connect() is not supported");
-=======
-    fn connect(&self, _socket_addr: SocketAddr) -> Result<()> {
         Err(errno!(EOPNOTSUPP, "connect() is not supported"))
->>>>>>> upstream/main
     }
 
     /// Listens for connections on the socket.
@@ -150,17 +134,9 @@ pub(crate) trait Socket: private::SocketPrivate + Send + Sync {
     }
 
     /// Sets options on the socket.
-<<<<<<< HEAD
     #[trace]
     fn set_option(&self, #[projection(opaque)] _option: &dyn SocketOption) -> Result<()> {
-        return_errno_with_message!(Errno::EOPNOTSUPP, "setsockopt() is not supported");
-||||||| 019cad00b
-    fn set_option(&self, _option: &dyn SocketOption) -> Result<()> {
-        return_errno_with_message!(Errno::EOPNOTSUPP, "setsockopt() is not supported");
-=======
-    fn set_option(&self, _option: &dyn SocketOption) -> Result<()> {
         Err(errno!(EOPNOTSUPP, "setsockopt() is not supported"))
->>>>>>> upstream/main
     }
 
     /// Sends a message on the socket.
