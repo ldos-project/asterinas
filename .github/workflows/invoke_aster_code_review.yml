@@ -43,10 +43,11 @@ name: "Invoke the aster-code-review skill"
 #
 # FIXME(security): SECRET EXFILTRATION — KNOWN, NOT YET FIXED. The `run` job checks
 # out the PR head and executes the PR's OWN skill scripts and reads its OWN coding
-# guidelines with OPENAI_API_KEY (and GH_TOKEN) in the environment, so a malicious
-# fork PR can edit those in-tree files to leak the secret (see the "Review the PR"
-# step). The gate to write-access members limits WHO can trigger it, but not what
-# the checked-out code does once triggered. The intended fix (deferred) is to run a
+# guidelines with the LLM credentials (OPENAI_API_KEY / AWS_BEARER_TOKEN_BEDROCK)
+# and GH_TOKEN in the environment, so a malicious fork PR can edit those in-tree
+# files to leak the secret (see the "Review the PR" step). The gate to write-access
+# members limits WHO can trigger it, but not what the checked-out code does once
+# triggered. The intended fix (deferred) is to run a
 # TRUSTED skill, not the PR's: check out the base repo's default branch, overlay its
 # skill onto the PR workspace (benchmark/overlay_skill.sh) and point
 # ACR_GUIDELINE_ROOT at its guidelines, repoint the review + post steps at that
@@ -54,7 +55,7 @@ name: "Invoke the aster-code-review skill"
 # must run the PR's skill by design, so they keep this risk regardless.
 #
 # NOTE: auto-running smoke on skill/guideline changes is deferred — `pull_request`
-# gives fork PRs no secrets (no OPENAI_API_KEY). Use `/aster-code-review smoke`.
+# gives fork PRs no secrets (no LLM API secrets). Use `/aster-code-review smoke`.
 
 on:
   issue_comment:
@@ -237,6 +238,11 @@ jobs:
     # This tag is pinned deliberately and is not updated by tools/bump_version.sh.
     container:
       image: ldosproject/asterinas:0.19.0-ldos-20261214
+    env:
+      # Agent profile for the review/self-test (repo variable overrides):
+      #   codex_workflow_bedrock — Amazon Bedrock (AWS_BEARER_TOKEN_BEDROCK secret)
+      #   codex_workflow         — OpenAI API key (OPENAI_API_KEY secret)
+      ACR_AGENT_PROFILE: ${{ vars.ACR_AGENT_PROFILE || 'codex_workflow_bedrock' }}
     timeout-minutes: 60          # headroom for a full `benchmark`; review/smoke finish far sooner
     permissions:
       contents: read
@@ -304,14 +310,15 @@ jobs:
 
       # --- review modes: run the skill, post inline comments ------------------
       # FIXME(security): this step runs the PR's OWN aster_code_review.sh (and the
-      # scripts + guidelines it pulls in) with OPENAI_API_KEY in the environment, so
-      # a malicious fork PR can exfiltrate the secret. Deferred; see the SECURITY /
-      # SECRET EXFILTRATION note in the header for the intended trusted-skill fix.
+      # scripts + guidelines it pulls in) with the LLM credentials (OpenAI key and/or
+      # Bedrock key) in the environment, so a malicious fork PR can exfiltrate the
+      # secret. Deferred; see the SECURITY / SECRET EXFILTRATION note in the header
+      # for the intended trusted-skill fix.
       - name: Review the PR
         if: needs.triage.outputs.kind == 'review'
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          ACR_AGENT_PROFILE: codex_workflow
+          AWS_BEARER_TOKEN_BEDROCK: ${{ secrets.AWS_BEARER_TOKEN_BEDROCK }}
           MODE: ${{ needs.triage.outputs.mode }}
           PATHS: ${{ needs.triage.outputs.paths }}
           BASE_SHA: ${{ needs.triage.outputs.base_sha }}
@@ -351,6 +358,7 @@ jobs:
         id: selftest
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          AWS_BEARER_TOKEN_BEDROCK: ${{ secrets.AWS_BEARER_TOKEN_BEDROCK }}
           TARGET: ${{ needs.triage.outputs.target }}
           PROBLEMS: ${{ needs.triage.outputs.problems }}
         run: |
@@ -364,10 +372,10 @@ jobs:
           # capture the code so the report step always runs and the verdict is posted.
           set +e
           if [ "$TARGET" = smoke ]; then
-            make smoke ACR_AGENT_PROFILE=codex_workflow PROBLEMS="$PROBLEMS" 2>&1 | tee "$GITHUB_WORKSPACE/run.log"
+            make smoke ACR_AGENT_PROFILE="$ACR_AGENT_PROFILE" PROBLEMS="$PROBLEMS" 2>&1 | tee "$GITHUB_WORKSPACE/run.log"
           else
-            # informational: report recall, don't fail the check on <100% (codex_workflow != reference config)
-            make benchmark ACR_AGENT_PROFILE=codex_workflow MIN_RECALL=1 PROBLEMS="$PROBLEMS" 2>&1 | tee "$GITHUB_WORKSPACE/run.log"
+            # informational: report recall, don't fail the check on <100% ($ACR_AGENT_PROFILE != reference config)
+            make benchmark ACR_AGENT_PROFILE="$ACR_AGENT_PROFILE" MIN_RECALL=1 PROBLEMS="$PROBLEMS" 2>&1 | tee "$GITHUB_WORKSPACE/run.log"
           fi
           rc=${PIPESTATUS[0]}
           set -e

@@ -39,7 +39,7 @@ the only addition is the agent, chosen by the environment rather than an argumen
 (a given environment exposes only a few agents):
 
 - `ACR_AGENT_PROFILE` (required) — the agent profile to run under
-  (see [`benchmark.md`](benchmark.md#agent-profiles) for the profile format and the shipped `claude` / `codex` / `codex_workflow` profiles).
+  (see [`benchmark.md`](benchmark.md#agent-profiles) for the profile format and the shipped `claude` / `codex` / `codex_workflow` / `codex_workflow_bedrock` profiles).
 - `ACR_PROFILE_VARIANT` (optional) — `smoke` for the low-effort overlay.
 
 It reviews the current working tree, so `cd` into the repo (or a scratch worktree) first.
@@ -371,7 +371,7 @@ The PR-review workflow lives on the repository's default branch but runs the **P
 For that to stay robust as the skill changes,
 the workflow depends on a **small, fixed surface** and nothing else:
 
-- the profile name **`codex_workflow`**;
+- the agent profile name (the workflow's `ACR_AGENT_PROFILE` env var, defaulting to **`codex_workflow_bedrock`**, overridable via the repo variable of the same name);
 - **`aster_code_review.sh <mode> <args…> <output>`** — the argument grammar above, with `ACR_AGENT_PROFILE` in the environment;
 - **`post_reviews_to_github.sh --repo <r> --pr <n> --head-sha <sha> [--finalize] <review-file>`**;
 - **`scripts/parse_pr_command.sh`** (a `/aster-code-review …` comment → a validated plan) and the **`make smoke` / `make benchmark`** targets.

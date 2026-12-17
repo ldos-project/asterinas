@@ -292,10 +292,12 @@ a profile **name** resolving to a directory under [`agent_profiles/`](../agent_p
 Profiles are **skill-wide**, not benchmark-only:
 the shared launcher [`scripts/run_agent.sh`](../scripts/run_agent.sh) is the one thing that turns a profile into a running agent,
 and the headless CLI ([`aster_code_review.sh`](../aster_code_review.sh)) and the PR-review CI use the very same profiles and launcher (see [`interface.md`](interface.md)).
-Three ship, all verified end-to-end (see *Harness flow*):
+Four ship, all verified end-to-end (see *Harness flow*):
 **`claude`** (the reference config — Claude Code, Opus, high effort),
 **`codex`** (Codex, `gpt-6.1-sol`, high effort),
-and **`codex_workflow`** (Codex, `gpt-6.1-sol`, high effort, API-key auth — what the PR-review CI runs).
+**`codex_workflow`** (Codex, `gpt-6.1-sol`, high effort, OpenAI API-key auth),
+and **`codex_workflow_bedrock`** (Codex, `openai.gpt-6.1-sol`, high effort,
+Bedrock API-key auth — what the PR-review CI runs by default).
 
 ```
 agent_profiles/
@@ -306,9 +308,14 @@ agent_profiles/
 │   ├── profile.json
 │   ├── config.toml           # native codex config (model/effort/sandbox)
 │   └── config.smoke.toml     # smoke overlay: model_reasoning_effort -> low
-└── codex_workflow/           # the PR-review CI profile
-    ├── profile.json          # no `inherit` — auth is the OPENAI_API_KEY secret
-    └── config.toml           # gpt-6.1-sol, high, danger-full-access (container is the sandbox)
+├── codex_workflow/           # the PR-review CI profile (OpenAI API key)
+│   ├── profile.json          # no `inherit` — auth is the OPENAI_API_KEY secret
+│   ├── config.toml           # gpt-6.1-sol, high, danger-full-access (container is the sandbox)
+│   └── config.smoke.toml     # smoke overlay: effort -> low
+└── codex_workflow_bedrock/   # the PR-review CI default profile (Bedrock API key)
+    ├── profile.json          # no `inherit` — auth is the AWS_BEARER_TOKEN_BEDROCK secret
+    ├── config.toml           # openai.gpt-6.1-sol via codex's built-in amazon-bedrock provider
+    └── config.smoke.toml     # smoke overlay: effort -> low
 ```
 
 `profile.json` is a small manifest,
@@ -354,7 +361,7 @@ so a shipped profile's `model` may need adjusting for another account or an olde
 ### Benchmark vs. smoke
 
 `make benchmark ACR_AGENT_PROFILE=<name>` runs the **full suite at `MIN_RECALL=100`** on the **base** profile
-(the gate is a `MIN_RECALL` knob — the PR-review CI runs it *informational* at `MIN_RECALL=1`, since `codex_workflow` is not the reference config).
+(the gate is a `MIN_RECALL` knob — the PR-review CI runs it *informational* at `MIN_RECALL=1`, since the CI profile is not the reference config).
 `make smoke ACR_AGENT_PROFILE=<name>` runs a **2-problem subset at `MIN_RECALL=0`** on the **`.smoke` overlay**
 — tuned three ways for speed:
 

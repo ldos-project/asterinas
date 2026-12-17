@@ -1,5 +1,6 @@
 # Codex config for the GitHub PR-review workflow
 # (see .github/workflows/invoke_aster_code_review.yml).
+# The Bedrock twin of this profile is `codex_workflow_bedrock/` (the CI default).
 # Auth is the OPENAI_API_KEY secret, inherited from the workflow env
 # — so, unlike the `codex` profile, there is no `inherit` of a ChatGPT `auth.json`.
 #

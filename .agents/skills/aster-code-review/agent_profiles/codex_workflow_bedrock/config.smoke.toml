@@ -1,0 +1,2 @@
+# Smoke overlay for the CI Bedrock profile — low effort keeps `make smoke` quick.
+model_reasoning_effort = "low"
