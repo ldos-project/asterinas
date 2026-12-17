@@ -10,8 +10,11 @@ use spin::Once;
 
 /// A field in an OQueue type or enum case.
 pub struct Field {
+    /// The field name or zero-based tuple index.
     pub name: &'static str,
+    /// The field type's Rust `type_name`.
     pub type_name: &'static str,
+    /// The field's documentation.
     pub docs: &'static str,
     /// Resolved types nested inside references, arrays, and generic arguments.
     pub related_types: Vec<&'static str>,
@@ -19,44 +22,63 @@ pub struct Field {
 
 /// A case in an OQueue enum.
 pub struct Case {
+    /// The enum variant's name.
     pub name: &'static str,
+    /// The enum variant's documentation.
     pub docs: &'static str,
+    /// The fields of this variant.
     pub fields: Vec<Field>,
 }
 
-/// The structure of a type whose OQueue metadata was emitted by a proc macro.
+/// The structure described for a Rust type.
 pub enum Shape {
+    /// The fields of a struct.
     Fields(Vec<Field>),
+    /// The variants of an enum.
     Cases(Vec<Case>),
+    /// A type without structural details in its metadata.
     Opaque,
 }
 
 /// An alias whose resolved type name is the enclosing metadata entry's name.
 pub struct Alias {
+    /// The module-qualified alias name.
     pub name: &'static str,
+    /// The alias's documentation.
     pub docs: &'static str,
+    /// The aliased type's Rust `type_name`.
     pub target: &'static str,
 }
 
-/// One runtime description of a Rust type.
+/// The runtime description of a Rust type.
 pub struct TypeMetadata {
+    /// The type's Rust `type_name`.
     pub name: &'static str,
+    /// The type's documentation.
     pub docs: &'static str,
+    /// The type's Rust visibility modifier.
     pub visibility: &'static str,
+    /// The type's structure.
     pub shape: Shape,
+    /// The Rust `type_name` of the default projection's output type, if present.
     pub default_projection: Option<&'static str>,
+    /// The known aliases for this type.
     pub aliases: Vec<Alias>,
 }
 
-/// A proc-macro-generated description provider.
+/// A registry entry for a type description.
 pub struct Registration {
+    /// Returns the description of the registered type.
     pub describe: fn() -> TypeMetadata,
 }
 
-/// A proc-macro-generated alias and its compiler-resolved target.
+/// A registry entry for a type alias.
 pub struct AliasRegistration {
+    /// The module-qualified alias name.
     pub name: &'static str,
+    /// The alias's documentation.
     pub docs: &'static str,
+    /// Returns the aliased type's Rust `type_name`.
     pub target: fn() -> &'static str,
 }
 
