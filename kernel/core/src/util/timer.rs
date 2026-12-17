@@ -5,7 +5,7 @@ use alloc::{boxed::Box, sync::Arc};
 use core::time::Duration;
 
 use ostd::{
-    orpc::oqueue::{OQueue, OQueueBuilder, OQueueError, OQueueRef},
+    orpc::oqueue::{OQueue, OQueueBuilder, OQueueError, OQueueRef, Visibility},
     sync::WaitQueue,
 };
 
@@ -42,7 +42,7 @@ impl TimerServer {
             freq,
             notification_oqueue: OQueueBuilder::new()
                 .default_buffer_length(1)
-                .anonymous()
+                .visibility(Visibility::None)
                 .build(),
         })
     }

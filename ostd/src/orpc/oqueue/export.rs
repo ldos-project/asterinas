@@ -425,7 +425,7 @@ where
     let produce = make_produce_export(oqueue);
     OQueueExportHandle {
         weak: observe.weak,
-        type_name: core::any::type_name::<T>(),
+        type_name: core::any::type_name::<T::Projection>(),
         observe: observe.observe,
         produce: produce.produce,
         consume: produce.consume,

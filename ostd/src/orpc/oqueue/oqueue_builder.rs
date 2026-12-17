@@ -3,6 +3,7 @@
 use alloc::sync::Arc;
 use core::marker::PhantomData;
 
+use self::path_state::{HasPath, PathState};
 use crate::orpc::{
     oqueue::{
         ConsumableOQueueRef, DefaultProjection, ElementDescriptor, GenericOQueueRef,
@@ -14,7 +15,7 @@ use crate::orpc::{
 /// Where a named OQueue is registered.
 pub struct Visibility;
 
-/// Registers in the kernel and exports through `/oqfs`.
+/// Registers in the kernel and exports through `/oqueues`.
 pub struct PublicVisibility;
 /// Registers for kernel lookup only.
 pub struct KernelVisibility;
@@ -39,13 +40,12 @@ impl Visibility {
 /// The type parameters are set by the builder's methods, not by the caller.
 /// The configuration methods set the following:
 ///
-/// * [`path`][Self::path] or [`anonymous`][Self::anonymous]: Sets the OQueue's path, which is its
-///   identity in the registry and in `/oqfs`; or makes the OQueue anonymous (it has no path and is
-///   not registered).
+/// * [`path`][Self::path]: Sets the OQueue's path, which is its identity in the registry and in
+///   `/oqueues`. Public (the default) and kernel visibility require a path before building.
 /// * [`visibility`][Self::visibility]: Sets where a named OQueue is registered:
-///   [`Visibility::Public`] registers it in the kernel and exports it through `/oqfs`,
-///   [`Visibility::Kernel`] registers it for kernel lookup only, and
-///   [`Visibility::None`] registers it nowhere (so it cannot be looked up).
+///   [`Visibility::Public`] registers it in the kernel and exports it through `/oqueues`,
+///   [`Visibility::Kernel`] registers it for kernel lookup only, and [`Visibility::None`] registers
+///   it nowhere (so it cannot be looked up).
 /// * [`default_buffer_length`][Self::default_buffer_length]: Sets the default ring buffer length
 ///   for consumers and strong observers.
 /// * [`non_blocking_produce`][Self::non_blocking_produce]: Disallows strong observers that can
@@ -54,9 +54,9 @@ impl Visibility {
 /// * [`userspace_producible`][Self::userspace_producible]: Enables userspace production and
 ///   consumption. It requires public visibility.
 ///
-/// `build_unprojectable` enables building an OQueue without requiring `DefaultProjection`. Avoid it
-/// unless you actually cannot implement `DefaultProjection` for your type. Try to derive
-/// `DefaultProjection` for your type instead.
+/// You can then build the OQueue with `build()`. `build_unprojectable()` enables building an OQueue
+/// without requiring `DefaultProjection`. Avoid it unless you actually cannot implement
+/// `DefaultProjection` for your type. Try to derive `DefaultProjection` for your type instead.
 ///
 /// # Example
 ///
@@ -73,29 +73,12 @@ pub struct OQueueBuilder<
     const ALLOW_CONSUMERS: bool = false,
     V = PublicVisibility,
     const USERSPACE_PRODUCIBLE: bool = false,
+    const HAS_PATH: bool = false,
 > {
     len: usize,
-    path: BuilderPath,
+    path: Option<Path>,
     supports_observer_blocking_produce: bool,
     visibility: PhantomData<V>,
-}
-
-enum BuilderPath {
-    Unset,
-    Named(Path),
-    Anonymous,
-}
-
-impl BuilderPath {
-    fn path(&self) -> Option<Path> {
-        match self {
-            Self::Named(path) => Some(path.clone()),
-            Self::Anonymous => None,
-            Self::Unset => panic!(
-                "an OQueue needs a path or must be explicitly anonymous. Call one of builder.path(path) or builder.anonymous()."
-            ),
-        }
-    }
 }
 
 impl Default for OQueueBuilder<false> {
@@ -109,34 +92,36 @@ impl OQueueBuilder<false> {
     pub fn new() -> Self {
         Self {
             len: 1024,
-            path: BuilderPath::Unset,
+            path: None,
             supports_observer_blocking_produce: true,
             visibility: PhantomData,
         }
     }
 }
 
-impl<const ALLOW_CONSUMERS: bool, V, const USERSPACE_PRODUCIBLE: bool>
-    OQueueBuilder<ALLOW_CONSUMERS, V, USERSPACE_PRODUCIBLE>
+impl<const ALLOW_CONSUMERS: bool, V, const USERSPACE_PRODUCIBLE: bool, const HAS_PATH: bool>
+    OQueueBuilder<ALLOW_CONSUMERS, V, USERSPACE_PRODUCIBLE, HAS_PATH>
 {
-    /// Sets the path of the OQueue.
-    pub fn path(mut self, path: Path) -> Self {
-        self.path = BuilderPath::Named(path);
-        self
+    /// Sets the path of the OQueue. This is required for public and kernel visibility OQueues.
+    pub fn path(self, path: Path) -> OQueueBuilder<ALLOW_CONSUMERS, V, USERSPACE_PRODUCIBLE, true> {
+        OQueueBuilder {
+            len: self.len,
+            path: Some(path),
+            supports_observer_blocking_produce: self.supports_observer_blocking_produce,
+            visibility: PhantomData,
+        }
     }
 
-    /// Makes the OQueue anonymous and unregistered.
-    pub fn anonymous(self) -> OQueueBuilder<ALLOW_CONSUMERS, NoVisibility, USERSPACE_PRODUCIBLE> {
-        let mut builder = self.visibility(Visibility::None);
-        builder.path = BuilderPath::Anonymous;
-        builder
-    }
-
-    /// Sets where the named OQueue is registered.
+    /// Sets the visibility of the OQueue in user and kernel space. The default is public
+    /// visibility.
+    ///
+    /// * [`Visibility::Public`] makes it visible in kernel-space and user-space (through `/oqueues`),
+    /// * [`Visibility::Kernel`] makes it visible only in kernel-space, and
+    /// * [`Visibility::None`] hides it from both kernel-space and user-space.
     pub fn visibility<W>(
         self,
         _visibility: W,
-    ) -> OQueueBuilder<ALLOW_CONSUMERS, W, USERSPACE_PRODUCIBLE> {
+    ) -> OQueueBuilder<ALLOW_CONSUMERS, W, USERSPACE_PRODUCIBLE, HAS_PATH> {
         OQueueBuilder {
             len: self.len,
             path: self.path,
@@ -151,7 +136,8 @@ impl<const ALLOW_CONSUMERS: bool, V, const USERSPACE_PRODUCIBLE: bool>
         self
     }
 
-    /// Disallows observers that can block producers.
+    /// Disallows observers that can block producers. If consumers are allowed, they may still block
+    /// producers, so you should generally avoid using this along with [`Self::allow_consumers()`].
     pub fn non_blocking_produce(mut self) -> Self {
         self.supports_observer_blocking_produce = false;
         self
@@ -159,7 +145,7 @@ impl<const ALLOW_CONSUMERS: bool, V, const USERSPACE_PRODUCIBLE: bool>
 
     /// Allows consumers and production by value. Do not use this unless you actually expect
     /// consumers.
-    pub fn allow_consumers(self) -> OQueueBuilder<true, V, USERSPACE_PRODUCIBLE> {
+    pub fn allow_consumers(self) -> OQueueBuilder<true, V, USERSPACE_PRODUCIBLE, HAS_PATH> {
         OQueueBuilder {
             len: self.len,
             path: self.path,
@@ -169,9 +155,11 @@ impl<const ALLOW_CONSUMERS: bool, V, const USERSPACE_PRODUCIBLE: bool>
     }
 }
 
-impl<const ALLOW_CONSUMERS: bool> OQueueBuilder<ALLOW_CONSUMERS, PublicVisibility> {
+impl<const ALLOW_CONSUMERS: bool, const HAS_PATH: bool>
+    OQueueBuilder<ALLOW_CONSUMERS, PublicVisibility, false, HAS_PATH>
+{
     /// Enables userspace production and consumption.
-    pub fn userspace_producible(self) -> OQueueBuilder<true, PublicVisibility, true> {
+    pub fn userspace_producible(self) -> OQueueBuilder<true, PublicVisibility, true, HAS_PATH> {
         OQueueBuilder {
             len: self.len,
             path: self.path,
@@ -181,9 +169,11 @@ impl<const ALLOW_CONSUMERS: bool> OQueueBuilder<ALLOW_CONSUMERS, PublicVisibilit
     }
 }
 
-impl<V, const USERSPACE_PRODUCIBLE: bool> OQueueBuilder<false, V, USERSPACE_PRODUCIBLE> {
+impl<V, const USERSPACE_PRODUCIBLE: bool, const HAS_PATH: bool>
+    OQueueBuilder<false, V, USERSPACE_PRODUCIBLE, HAS_PATH>
+{
     fn build_raw<D: ElementDescriptor + 'static>(self) -> GenericOQueueRef<D> {
-        let path = self.path.path();
+        let path = self.path;
         GenericOQueueRef {
             inner: Arc::new(super::implementation::OQueueImplementation::new(
                 self.len,
@@ -195,9 +185,11 @@ impl<V, const USERSPACE_PRODUCIBLE: bool> OQueueBuilder<false, V, USERSPACE_PROD
     }
 }
 
-impl<V, const USERSPACE_PRODUCIBLE: bool> OQueueBuilder<true, V, USERSPACE_PRODUCIBLE> {
+impl<V, const USERSPACE_PRODUCIBLE: bool, const HAS_PATH: bool>
+    OQueueBuilder<true, V, USERSPACE_PRODUCIBLE, HAS_PATH>
+{
     fn build_raw<T: Send + 'static>(self) -> ConsumableOQueueRef<T> {
-        let path = self.path.path();
+        let path = self.path;
         ConsumableOQueueRef {
             inner: Arc::new(super::implementation::OQueueImplementation::new(
                 self.len,
@@ -209,55 +201,115 @@ impl<V, const USERSPACE_PRODUCIBLE: bool> OQueueBuilder<true, V, USERSPACE_PRODU
     }
 }
 
-impl OQueueBuilder<false> {
-    /// Builds an OQueue and exports its default projection when named.
+impl<const ALLOW_CONSUMERS: bool, V, const USERSPACE_PRODUCIBLE: bool, const HAS_PATH: bool>
+    OQueueBuilder<ALLOW_CONSUMERS, V, USERSPACE_PRODUCIBLE, HAS_PATH>
+where
+    PathState<HAS_PATH>: HasPath,
+{
+    fn required_path(&self) -> &Path {
+        self.path.as_ref().expect("the builder has a path")
+    }
+}
+
+impl<const HAS_PATH: bool> OQueueBuilder<false, PublicVisibility, false, HAS_PATH> {
+    /// Builds an OQueue and exports its default projection to userspace.
     pub fn build<D, U>(self) -> GenericOQueueRef<D>
     where
         D: ElementDescriptor + 'static,
         for<'a> D::Element<'a>: DefaultProjection<Projection = U>,
         U: Copy + Send + serde::Serialize + 'static,
+        PathState<HAS_PATH>: HasPath,
     {
-        let path = self.path.path();
+        let path = self.required_path().clone();
         let queue = self.build_raw();
-        if let Some(path) = path {
-            registry::register_with::<D, U>(&path, &queue.as_any_oqueue());
-        }
+        registry::register_with::<D, U>(&path, &queue.as_any_oqueue());
         queue
     }
 }
 
-impl OQueueBuilder<true> {
-    /// Builds a consumable OQueue and exports its default projection when named.
+impl<const HAS_PATH: bool> OQueueBuilder<true, PublicVisibility, false, HAS_PATH> {
+    /// Builds a consumable OQueue and exports its default projection to userspace.
     pub fn build<T>(self) -> ConsumableOQueueRef<T>
     where
         T: Send + DefaultProjection + 'static,
+        PathState<HAS_PATH>: HasPath,
     {
-        let path = self.path.path();
+        let path = self.required_path().clone();
         let queue = self.build_raw();
-        if let Some(path) = path {
-            registry::register_with(&path, &queue.as_any_oqueue());
-        }
+        registry::register_with(&path, &queue.as_any_oqueue());
         queue
     }
 }
 
-impl OQueueBuilder<true, PublicVisibility, true> {
+impl<const HAS_PATH: bool> OQueueBuilder<true, PublicVisibility, true, HAS_PATH> {
     /// Builds an OQueue with userspace observation, production, and consumption.
     pub fn build<T>(self) -> ConsumableOQueueRef<T>
     where
         T: Send + serde::Serialize + serde::de::DeserializeOwned + DefaultProjection + 'static,
+        PathState<HAS_PATH>: HasPath,
     {
-        let path = self.path.path();
+        let path = self.required_path().clone();
         let queue = self.build_raw();
-        if let Some(path) = path {
-            registry::register_public_producible(&path, &queue);
-        }
+        registry::register_public_producible(&path, &queue);
         queue
     }
 }
 
-impl OQueueBuilder<false, KernelVisibility> {
-    /// Builds an OQueue whose elements implement `DefaultProjection`.
+impl<const HAS_PATH: bool> OQueueBuilder<false, KernelVisibility, false, HAS_PATH> {
+    /// Builds an OQueue which is accessible only from kernel space.
+    pub fn build<D, U>(self) -> GenericOQueueRef<D>
+    where
+        D: ElementDescriptor + 'static,
+        for<'a> D::Element<'a>: DefaultProjection<Projection = U>,
+        U: Copy + Send + serde::Serialize + 'static,
+        PathState<HAS_PATH>: HasPath,
+    {
+        self.build_unprojectable()
+    }
+
+    /// Builds an OQueue which is accessible only from kernel space without requiring
+    /// `DefaultProjection`.
+    ///
+    /// Do not use this unless the type cannot have a reasonable default projection. Try to derive
+    /// `DefaultProjection` for your type instead.
+    pub fn build_unprojectable<D: ElementDescriptor + 'static>(self) -> GenericOQueueRef<D>
+    where
+        PathState<HAS_PATH>: HasPath,
+    {
+        let path = self.required_path().clone();
+        let queue = self.build_raw();
+        registry::register_no_export(&path, &queue.as_any_oqueue());
+        queue
+    }
+}
+
+impl<const HAS_PATH: bool> OQueueBuilder<true, KernelVisibility, false, HAS_PATH> {
+    /// Builds an OQueue which is accessible only from kernel space.
+    pub fn build<T: Send + DefaultProjection + 'static>(self) -> ConsumableOQueueRef<T>
+    where
+        PathState<HAS_PATH>: HasPath,
+    {
+        self.build_unprojectable()
+    }
+
+    /// Builds a consumable OQueue which is accessible only from kernel space without requiring
+    /// `DefaultProjection`.
+    ///
+    /// Do not use this unless the type cannot have a reasonable default projection. Try to derive
+    /// `DefaultProjection` for your type instead.
+    pub fn build_unprojectable<T: Send + 'static>(self) -> ConsumableOQueueRef<T>
+    where
+        PathState<HAS_PATH>: HasPath,
+    {
+        let path = self.required_path().clone();
+        let queue = self.build_raw();
+        registry::register_no_export(&path, &queue.as_any_oqueue());
+        queue
+    }
+}
+
+impl<const HAS_PATH: bool> OQueueBuilder<false, NoVisibility, false, HAS_PATH> {
+    /// Builds an OQueue which is not available for observation.
     pub fn build<D, U>(self) -> GenericOQueueRef<D>
     where
         D: ElementDescriptor + 'static,
@@ -267,69 +319,66 @@ impl OQueueBuilder<false, KernelVisibility> {
         self.build_unprojectable()
     }
 
-    /// Builds an OQueue without requiring `DefaultProjection`. Do not use this unless the type
-    /// cannot have a reasonable default projection. Try to derive `DefaultProjection` for your
-    /// type instead.
-    pub fn build_unprojectable<D: ElementDescriptor + 'static>(self) -> GenericOQueueRef<D> {
-        let path = self.path.path();
-        let queue = self.build_raw();
-        if let Some(path) = path {
-            registry::register_no_export(&path, &queue.as_any_oqueue());
-        }
-        queue
-    }
-}
-
-impl OQueueBuilder<true, KernelVisibility> {
-    /// Builds a consumable OQueue whose elements implement `DefaultProjection`.
-    pub fn build<T: Send + DefaultProjection + 'static>(self) -> ConsumableOQueueRef<T> {
-        self.build_unprojectable()
-    }
-
-    /// Builds a consumable OQueue without requiring `DefaultProjection`. Do not use this unless the
-    /// type cannot have a reasonable default projection. Try to derive `DefaultProjection` for your
-    /// type instead.
-    pub fn build_unprojectable<T: Send + 'static>(self) -> ConsumableOQueueRef<T> {
-        let path = self.path.path();
-        let queue = self.build_raw();
-        if let Some(path) = path {
-            registry::register_no_export(&path, &queue.as_any_oqueue());
-        }
-        queue
-    }
-}
-
-impl OQueueBuilder<false, NoVisibility> {
-    /// Builds an OQueue whose elements implement `DefaultProjection`.
-    pub fn build<D, U>(self) -> GenericOQueueRef<D>
-    where
-        D: ElementDescriptor + 'static,
-        for<'a> D::Element<'a>: DefaultProjection<Projection = U>,
-        U: Copy + Send + serde::Serialize + 'static,
-    {
-        self.build_unprojectable()
-    }
-
-    /// Builds an OQueue without requiring `DefaultProjection`. Do not use this unless the type
-    /// cannot have a reasonable default projection. Try to derive `DefaultProjection` for your
-    /// type instead.
+    /// Builds an OQueue which is not available for observation without requiring `DefaultProjection`.
+    ///
+    /// Do not use this unless the type cannot have a reasonable default projection. Try to derive
+    /// `DefaultProjection` for your type instead.
     pub fn build_unprojectable<D: ElementDescriptor + 'static>(self) -> GenericOQueueRef<D> {
         self.build_raw()
     }
 }
 
-impl OQueueBuilder<true, NoVisibility> {
-    /// Builds a consumable OQueue whose elements implement `DefaultProjection`.
+impl<const HAS_PATH: bool> OQueueBuilder<true, NoVisibility, false, HAS_PATH> {
+    /// Builds a consumable OQueue which is not available for observation.
     pub fn build<T: Send + DefaultProjection + 'static>(self) -> ConsumableOQueueRef<T> {
         self.build_unprojectable()
     }
 
-    /// Builds a consumable OQueue without requiring `DefaultProjection`. Do not use this unless the
-    /// type cannot have a reasonable default projection. Try to derive `DefaultProjection` for your
-    /// type instead.
+    /// Builds a consumable OQueue which is not available for observation, without requiring
+    /// `DefaultProjection`.
+    ///
+    /// Do not use this unless the type cannot have a reasonable default projection. Try to derive
+    /// `DefaultProjection` for your type instead.
     pub fn build_unprojectable<T: Send + 'static>(self) -> ConsumableOQueueRef<T> {
         self.build_raw()
     }
+}
+
+mod path_state {
+    pub struct PathState<const HAS_PATH: bool>;
+
+    #[diagnostic::on_unimplemented(
+        message = "a visible OQueue requires a path",
+        label = "this builder has no path",
+        note = "call `.path(...)` before building"
+    )]
+    pub trait HasPath {}
+
+    impl HasPath for PathState<true> {}
+}
+
+#[cfg(doctest)]
+mod compile_fail {
+    //! ```compile_fail,E0277
+    //! use ostd::orpc::oqueue::OQueueBuilder;
+    //!
+    //! OQueueBuilder::new().allow_consumers().build::<usize>();
+    //! ```
+    //!
+    //! ```compile_fail,E0277
+    //! use ostd::orpc::oqueue::{OQueueBuilder, Visibility};
+    //!
+    //! OQueueBuilder::new()
+    //!     .visibility(Visibility::Kernel)
+    //!     .allow_consumers()
+    //!     .build_unprojectable::<usize>();
+    //! ```
+    //!
+    //! ```compile_fail,E0277
+    //! use ostd::orpc::oqueue::OQueueBuilder;
+    //!
+    //! OQueueBuilder::new().userspace_producible().build::<usize>();
+    //! ```
 }
 
 #[cfg(ktest)]
@@ -350,7 +399,7 @@ mod test {
 
         let anon = OQueueBuilder::new()
             .default_buffer_length(4)
-            .anonymous()
+            .visibility(Visibility::None)
             .allow_consumers()
             .build_unprojectable::<u32>();
         assert_eq!(anon.path(), None);
