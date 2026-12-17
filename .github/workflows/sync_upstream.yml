@@ -58,7 +58,8 @@ env:
   # Pin gh to this repo; otherwise it may pick the `upstream` remote / fork parent as the PR base.
   GH_REPO: ${{ github.repository }}
   DRY_RUN: ${{ inputs.dry_run == true }}
-  UPSTREAM_COMMIT: ${{ inputs.upstream_commit }}
+  # TEMPORARY: push runs have no inputs, so default to a known-clean upstream commit; remove before merge
+  UPSTREAM_COMMIT: ${{ inputs.upstream_commit || (github.event_name == 'push' && '4194835295f68a6ead02c9d46945e795d7787651') || '' }}
   # Mergiraf: syntax-aware conflict solver, run on the committed conflicts (see "Resolve conflicts with mergiraf").
   MERGIRAF_VERSION: 0.18.0
 

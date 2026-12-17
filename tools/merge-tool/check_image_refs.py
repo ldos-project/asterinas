@@ -25,7 +25,9 @@ DESCRIPTION = """\
 NOT_PATH = r"(?<![\w./-])"
 
 # Any tagged image under the upstream `asterinas` Docker Hub namespace.
-UPSTREAM_TAGGED_RE = re.compile(NOT_PATH + r"(?:docker\.io/)?asterinas/[a-z0-9._-]+:[^\s'\"]+")
+UPSTREAM_TAGGED_RE = re.compile(
+    NOT_PATH + r"(?:docker\.io/)?asterinas/[a-z0-9._-]+:[^\s'\"]+"
+)
 
 # Untagged upstream images in a position where Docker would pull them.
 UPSTREAM_PULLED_RE = re.compile(
@@ -64,7 +66,10 @@ def main():
     parser.parse_args()
 
     toplevel = subprocess.run(
-        ["git", "rev-parse", "--show-toplevel"], check=True, stdout=subprocess.PIPE, text=True
+        ["git", "rev-parse", "--show-toplevel"],
+        check=True,
+        stdout=subprocess.PIPE,
+        text=True,
     ).stdout.strip()
 
     with open(f"{toplevel}/DOCKER_IMAGE_VERSION", encoding="utf-8") as f:
@@ -85,7 +90,9 @@ def main():
             for m in UPSTREAM_TAGGED_RE.finditer(line):
                 errors.append(f"{path}:{lineno}: upstream image `{m.group(0)}`")
             for m in UPSTREAM_PULLED_RE.finditer(line):
-                errors.append(f"{path}:{lineno}: upstream image pulled: `{m.group(0).strip()}`")
+                errors.append(
+                    f"{path}:{lineno}: upstream image pulled: `{m.group(0).strip()}`"
+                )
             for m in LDOS_RE.finditer(line):
                 tag = m.group(1)
                 if tag != version and not VAR_TAG_RE.match(tag):

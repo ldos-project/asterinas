@@ -165,7 +165,10 @@ def main():
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument(
-        "-n", "--dry-run", action="store_true", help="report changes without writing files"
+        "-n",
+        "--dry-run",
+        action="store_true",
+        help="report changes without writing files",
     )
     parser.add_argument(
         "--no-stage", action="store_true", help="do not `git add` conflict-free files"
@@ -174,11 +177,20 @@ def main():
 
     os.chdir(run_cmd(["git", "rev-parse", "--show-toplevel"]))
 
-    if subprocess.run(["git", "rev-parse", "-q", "--verify", "MERGE_HEAD"],
-                      stdout=subprocess.DEVNULL).returncode != 0:
-        sys.exit("No merge in progress (MERGE_HEAD not found). Run `git merge upstream/main` first.")
+    if (
+        subprocess.run(
+            ["git", "rev-parse", "-q", "--verify", "MERGE_HEAD"],
+            stdout=subprocess.DEVNULL,
+        ).returncode
+        != 0
+    ):
+        sys.exit(
+            "No merge in progress (MERGE_HEAD not found). Run `git merge upstream/main` first."
+        )
 
-    ours_version_raw = run_cmd(["git", "show", "HEAD:DOCKER_IMAGE_VERSION"], strip=False)
+    ours_version_raw = run_cmd(
+        ["git", "show", "HEAD:DOCKER_IMAGE_VERSION"], strip=False
+    )
     version = ours_version_raw.strip()
     if not version:
         sys.exit("HEAD:DOCKER_IMAGE_VERSION is empty")
