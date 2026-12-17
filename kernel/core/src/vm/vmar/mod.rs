@@ -83,9 +83,11 @@ pub fn init_in_first_kthread() {
 
         // Only support a single strong observer for now - hugepaged.
         oqueues::PAGE_FAULT_OQUEUE.call_once(|| {
+            use ostd::path;
+
             OQueueBuilder::new()
                 .default_buffer_length(64)
-                .anonymous()
+                .path(path!(mm.page_fault))
                 .build()
         });
     }
