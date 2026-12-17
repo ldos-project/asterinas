@@ -10,8 +10,6 @@ name: Sync upstream
 # workflow does nothing (no merge, no force-push, no new PR) until the PR is closed/merged.
 
 on:
-  push:   # TEMPORARY: test from this branch (runs for real); remove before merge
-    branches: [aanyas72/sync-upstream-action]
   schedule:
     - cron: '0 7 * * *'   # daily 07:00 UTC (~1-2am US Central)
   workflow_dispatch:
@@ -58,8 +56,7 @@ env:
   # Pin gh to this repo; otherwise it may pick the `upstream` remote / fork parent as the PR base.
   GH_REPO: ${{ github.repository }}
   DRY_RUN: ${{ inputs.dry_run == true }}
-  # TEMPORARY: push runs have no inputs, so default to a known-clean upstream commit; remove before merge
-  UPSTREAM_COMMIT: ${{ inputs.upstream_commit || (github.event_name == 'push' && '4194835295f68a6ead02c9d46945e795d7787651') || '' }}
+  UPSTREAM_COMMIT: ${{ inputs.upstream_commit }}
   # Mergiraf: syntax-aware conflict solver, run on the committed conflicts (see "Resolve conflicts with mergiraf").
   MERGIRAF_VERSION: 0.18.0
 
