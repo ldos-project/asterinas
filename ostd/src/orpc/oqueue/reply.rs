@@ -6,7 +6,7 @@
 //! (NOTE: Currently, this is just a normal OQueue.)
 
 use crate::orpc::oqueue::{
-    ConsumableOQueue, ConsumableOQueueRef, Consumer, OQueueBuilder, OQueueError, ValueProducer,
+    ConsumableOQueue, ConsumableOQueueRef, Consumer, OQueueBuilder, OQueueError, ValueProducer, Visibility,
 };
 
 /// The OQueue implementation to use for ephemeral reply queues.
@@ -22,7 +22,7 @@ impl<T: Send + 'static> ReplyQueue<T> {
     pub fn new_pair() -> Result<ReplyHandlePair<T>, OQueueError> {
         let oqueue = OQueueBuilder::new()
             .default_buffer_length(2)
-            .anonymous()
+            .visibility(Visibility::None)
             .allow_consumers()
             .build_unprojectable();
         Ok((oqueue.attach_value_producer()?, oqueue.attach_consumer()?))

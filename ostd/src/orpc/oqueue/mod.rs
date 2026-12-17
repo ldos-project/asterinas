@@ -1041,7 +1041,7 @@ mod test {
         // A tiny observation queue with a strong observer that never observes.
         let queue = OQueueBuilder::new()
             .default_buffer_length(4)
-            .anonymous()
+            .visibility(Visibility::None)
             .build_unprojectable::<<u32 as Element>::Descriptor>();
         let producer = queue.attach_ref_producer().unwrap();
         let observer = queue
@@ -1451,7 +1451,7 @@ mod test {
     #[ktest]
     fn builder_disallows_blocking_observers() {
         let queue: OQueueRef<u32> = OQueueBuilder::new()
-            .anonymous()
+            .visibility(Visibility::None)
             .default_buffer_length(2)
             .non_blocking_produce()
             .build_unprojectable();
@@ -1477,7 +1477,7 @@ mod test {
     #[ktest]
     fn builder_allows_consumers() {
         let queue: ConsumableOQueueRef<u32> = OQueueBuilder::new()
-            .anonymous()
+            .visibility(Visibility::None)
             .default_buffer_length(2)
             .allow_consumers()
             .build_unprojectable();
@@ -1530,7 +1530,7 @@ mod test {
     fn builder_anonymous_overrides_path() {
         let queue: OQueueRef<u32> = OQueueBuilder::new()
             .path(crate::path!(ostd.oqueue.builder_anonymous))
-            .anonymous()
+            .visibility(Visibility::None)
             .build_unprojectable();
         assert_eq!(queue.path(), None);
     }
