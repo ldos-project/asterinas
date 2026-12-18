@@ -46,7 +46,7 @@ IMAGE_MAP = {
 # The lookbehind avoids matching e.g. github.com/asterinas/asterinas or ldosproject/... paths.
 UPSTREAM_RE = re.compile(
     r"(?<![\w./-])asterinas/(kernel-dev|dev|asterinas|osdk-dev|osdk|nix)"
-    rf":(?:(?P<ver>{VERSION_TAG})|(?P<var>{VAR_TAG}))"
+    rf":(?:(?P<literal_tag>{VERSION_TAG})|(?P<variable_tag>{VAR_TAG}))"
 )
 LDOS_RE = re.compile(rf"(?<![\w./-])ldosproject/(asterinas|osdk|nix):{VERSION_TAG}")
 
@@ -67,7 +67,7 @@ def run_cmd(cmd, strip=True):
 def rewrite(text, version):
     def upstream_sub(m):
         name = f"ldosproject/{IMAGE_MAP[m.group(1)]}"
-        tag = version if m.group("ver") else m.group("var")
+        tag = version if m.group("literal_tag") else m.group("variable_tag")
         return f"{name}:{tag}"
 
     text = UPSTREAM_RE.sub(upstream_sub, text)

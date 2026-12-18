@@ -1,9 +1,10 @@
 name: Sync upstream
 
 # Every night, try to merge asterinas/asterinas main into our main. If the merge
-# is clean (after rewriting Docker image refs), push it to a rolling branch and
-# open/update a DRAFT PR to main. The "Check licenses" PR workflow
-# flags any leftover upstream asterinas/* image.
+# is clean, push it to a rolling branch and open/update a DRAFT PR to main. Docker image
+# refs are not rewritten: the "Check licenses" PR workflow fails on any upstream
+# asterinas/* image or wrong-version ldosproject/* image, so a merge that lands in the
+# middle of an image upgrade shows up as an error instead of being silently "fixed".
 # If the merge conflicts, commit the conflict markers as-is and open a DRAFT PR whose
 # body lists the conflicted files and a command to recreate the 3-way diff locally.
 # If that PR is still open and a human has pushed commits to the sync branch, the
@@ -19,7 +20,7 @@ on:
         type: boolean
         default: false
       upstream_commit:
-        description: 'Test only: merge this upstream commit (SHA, branch or tag) instead of upstream main. Leave empty for normal syncs.'
+        description: 'Merge this upstream commit (SHA, branch or tag) instead of upstream main. Leave empty for normal syncs.'
         type: string
         default: ''
 
@@ -78,23 +79,21 @@ jobs:
           fetch-depth: 0
           token: ${{ secrets.UPSTREAM_SYNC_TOKEN }}
 
-      - name: Load merge tools from this workflow's commit
-        # Use the scripts that ship with this workflow, even when main doesn't have them yet.
-        run: |
-          mkdir -p "$RUNNER_TEMP/merge-tool"
-          git show "$GITHUB_SHA:tools/merge-tool/resolve_image_conflicts.py" > "$RUNNER_TEMP/merge-tool/resolve_image_conflicts.py"
-
       - name: Fetch upstream
         run: |
           git remote add upstream "$UPSTREAM_URL"
-          git fetch upstream main
           if [ -n "$UPSTREAM_COMMIT" ]; then
-            # Test override: point upstream/main at the requested commit so every later
-            # step (divergence report, merge, PR body) uses it.
+            # Override: merge the requested commit instead of upstream main.
             git fetch upstream "$UPSTREAM_COMMIT"
-            git update-ref refs/remotes/upstream/main "$(git rev-parse --verify FETCH_HEAD^{commit})"
-            echo "::warning::Testing with upstream commit $UPSTREAM_COMMIT instead of upstream main ($(git rev-parse --short upstream/main))."
-            echo "### Using upstream commit \`$UPSTREAM_COMMIT\` (\`$(git rev-parse --short upstream/main)\`) instead of upstream main" >> "$GITHUB_STEP_SUMMARY"
+            echo "::warning::Testing with upstream commit $UPSTREAM_COMMIT instead of upstream main."
+          else
+            git fetch upstream main
+          fi
+          sha=$(git rev-parse --verify "FETCH_HEAD^{commit}")
+          # Every later step merges and reports against this commit.
+          echo "UPSTREAM_SHA=$sha" >> "$GITHUB_ENV"
+          if [ -n "$UPSTREAM_COMMIT" ]; then
+            echo "### Using upstream commit \`$UPSTREAM_COMMIT\` (\`${sha:0:9}\`) instead of upstream main" >> "$GITHUB_STEP_SUMMARY"
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -119,8 +118,8 @@ jobs:
 
       - name: Report divergence
         run: |
-          behind=$(git rev-list --count HEAD..upstream/main)
-          ahead=$(git rev-list --count upstream/main..HEAD)
+          behind=$(git rev-list --count HEAD.."$UPSTREAM_SHA")
+          ahead=$(git rev-list --count "$UPSTREAM_SHA"..HEAD)
           echo "main is $behind commits behind and $ahead ahead of upstream/main"
           {
             echo "### main vs upstream/main"
@@ -131,7 +130,7 @@ jobs:
               echo "<details><summary>Upstream commits not yet in main (newest first, up to 20)</summary>"
               echo
               echo '```'
-              git log --oneline HEAD..upstream/main | head -20
+              git log --oneline HEAD.."$UPSTREAM_SHA" | head -20
               echo '```'
               echo "</details>"
             fi
@@ -161,20 +160,19 @@ jobs:
         id: merge
         if: steps.guard.outputs.active != 'true'
         run: |
-          base=$(git merge-base HEAD upstream/main)
-          new=$(git rev-parse upstream/main)
+          base=$(git merge-base HEAD "$UPSTREAM_SHA")
+          new=$(git rev-parse "$UPSTREAM_SHA")
           echo "range=${base:0:9}..${new:0:9}" >> "$GITHUB_OUTPUT"
           echo "ours=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           echo "theirs=$new" >> "$GITHUB_OUTPUT"
 
-          if git merge-base --is-ancestor upstream/main HEAD; then
+          if git merge-base --is-ancestor "$UPSTREAM_SHA" HEAD; then
             echo "status=up-to-date" >> "$GITHUB_OUTPUT"
             echo "### Upstream sync: already up to date" >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
 
-          git merge --no-ff --no-commit upstream/main || true
-          python3 "$RUNNER_TEMP/merge-tool/resolve_image_conflicts.py" | tee "$RUNNER_TEMP/resolve.log"
+          git merge --no-ff --no-commit "$UPSTREAM_SHA" || true
 
           unmerged=$(git diff --name-only --diff-filter=U)
           markers=$(git diff --cached --name-only -z | xargs -0 -r grep -lE '^(<<<<<<<|>>>>>>>)( |$)' 2>/dev/null || true)
@@ -183,7 +181,7 @@ jobs:
             printf '%s\n' $unmerged $markers | sort -u > "$RUNNER_TEMP/conflicts.txt"
             {
               echo "### Upstream sync: conflicts (\`${base:0:9}..${new:0:9}\`)"
-              echo "$(git rev-list --count HEAD..upstream/main) upstream commits; merge needs manual resolution."
+              echo "$(git rev-list --count HEAD.."$UPSTREAM_SHA") upstream commits; merge needs manual resolution."
               echo
               echo "Conflicted files:"
               echo '```'
@@ -212,8 +210,8 @@ jobs:
         # Second commit on top of the merge commit, so the PR shows exactly what mergiraf changed.
         if: steps.merge.outputs.status == 'conflict'
         run: |
-          : > "$RUNNER_TEMP/mergiraf-solved.txt"
-          : > "$RUNNER_TEMP/remaining-conflicts.txt"
+          touch "$RUNNER_TEMP/mergiraf-solved.txt"
+          touch "$RUNNER_TEMP/remaining-conflicts.txt"
           while IFS= read -r f; do
             [ -f "$f" ] && grep -qE '^<<<<<<<( |$)' "$f" || continue
             mergiraf solve --keep-backup=false "$f" || true
@@ -241,7 +239,7 @@ jobs:
             echo "Automated nightly merge of [asterinas/asterinas](https://github.com/asterinas/asterinas) \`main\` (\`${{ steps.merge.outputs.range }}\`)."
             echo
             if [ "$status" = "clean" ]; then
-              echo "The merge was conflict-free after rewriting Docker image refs with \`tools/merge-tool/resolve_image_conflicts.py\`."
+              echo "The merge was conflict-free. The \"Check licenses\" check fails if it brought in any upstream or wrong-version Docker image ref."
             else
               echo "> [!WARNING]"
               echo "> **This merge has conflicts.** Git's conflict markers are committed as-is in the merge commit, then mergiraf's resolutions in a second commit (draft PR; CI may fail while conflicts remain)."
@@ -276,7 +274,6 @@ jobs:
               echo "git fetch upstream main"
               echo "git switch -c recreate-upstream-sync $ours"
               echo "git -c merge.conflictstyle=diff3 merge --no-ff --no-commit $theirs"
-              echo "python3 tools/merge-tool/resolve_image_conflicts.py   # rewrite Docker image refs, as the workflow does"
               echo '```'
               echo "Use this only to inspect the original conflict. Do not force-push it to this branch: that would discard mergiraf's commit."
               echo "</details>"
@@ -287,13 +284,6 @@ jobs:
             echo
             git log --format='- %h %s' ${{ steps.commit.outputs.merge_sha }}^1..${{ steps.commit.outputs.merge_sha }}^2 | head -200
             echo
-            echo "</details>"
-            echo
-            echo "<details><summary>Image ref rewrites</summary>"
-            echo
-            echo '```'
-            cat "$RUNNER_TEMP/resolve.log"
-            echo '```'
             echo "</details>"
           } > "$RUNNER_TEMP/pr-body.md"
 
