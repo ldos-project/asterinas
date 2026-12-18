@@ -63,7 +63,7 @@ yq '.[] | select(.defects[].persona == "security") | .problem_id' benchmark/prob
   commit: <rev>                   # REQUIRED. the snapshot to check out (detached HEAD):
                                   #   diff mode -> a full 40-char SHA (fetched by SHA);
                                   #   files mode -> any local commit-ish (e.g. f4e29d67c^).
-  remote: <fetch URL>             # OPTIONAL. where to fetch `commit`; defaults to https://github.com/asterinas/asterinas.
+  remote: <fetch URL>             # OPTIONAL. where to fetch `commit`; defaults to https://github.com/ldos-project/asterinas.
   source: >                       # REQUIRED. freeform provenance + why the problem is leak-free
     ...
   review_mode:                    # REQUIRED. EXACTLY ONE of `diff` / `files`.
@@ -101,7 +101,7 @@ so the two stay comparable.
 `validate_problem_yaml.sh` enforces the invariants (model-free, run by `make check` and as a [`tests/`](../tests/) case):
 `problem_id` unique (its numeric part too, since the harness/CLI select by number);
 a top-level `commit` on every problem — a full-40-char SHA in `diff` mode,
-any commit-ish in `files` mode — with an *optional* `remote` (default upstream);
+any commit-ish in `files` mode — with an *optional* `remote` (default LDOS);
 exactly one of `diff`/`files`; `diff` carries a required `base` ref (e.g. `HEAD^`) and no other keys;
 `files` is non-empty; no obsolete `base_commit`;
 ≥1 defect, each with `desc`,
@@ -133,7 +133,7 @@ Two facts about GitHub — both verified directly — make the copy unnecessary:
 So neither problem kind needs a local copy.
 **PR-derived** commits are ancestors of `asterinas/asterinas`'s `main`
 — permanent by construction,
-and already in every clone — so they cite the upstream `remote`.
+and already in every clone — so they use the default `remote`.
 **Synthetic** commits (a handcrafted regression, a bad commit message) belong to no branch:
 they are pushed to a fork and left **dangling**
 — exactly the "overridden during a PR" case above
@@ -161,7 +161,7 @@ The reviewer has to *reason* the defect out, exactly as it would in real use.
 1. **PR-derived (the strongest signal).**
    A later commit that *fixes* a bug an earlier commit introduced is an ideal problem:
    ideally the earlier change's review would have caught it.
-   The problem cites the **introducing commit** by SHA (its `remote` is upstream),
+   The problem cites the **introducing commit** by SHA,
    reviewed as its diff against its parent,
    and the expected defect is the bug the fix removed.
    Because it is the *introducing* commit,
@@ -292,10 +292,12 @@ a profile **name** resolving to a directory under [`agent_profiles/`](../agent_p
 Profiles are **skill-wide**, not benchmark-only:
 the shared launcher [`scripts/run_agent.sh`](../scripts/run_agent.sh) is the one thing that turns a profile into a running agent,
 and the headless CLI ([`aster_code_review.sh`](../aster_code_review.sh)) and the PR-review CI use the very same profiles and launcher (see [`interface.md`](interface.md)).
-Three ship, all verified end-to-end (see *Harness flow*):
+Four ship, all verified end-to-end (see *Harness flow*):
 **`claude`** (the reference config — Claude Code, Opus, high effort),
 **`codex`** (Codex, `gpt-6.1-sol`, high effort),
-and **`codex_workflow`** (Codex, `gpt-6.1-sol`, high effort, API-key auth — what the PR-review CI runs).
+**`codex_workflow`** (Codex, `gpt-6.1-sol`, high effort, OpenAI API-key auth),
+and **`codex_workflow_bedrock`** (Codex, `openai.gpt-6.1-sol`, high effort,
+Bedrock API-key auth — what the PR-review CI runs by default).
 
 ```
 agent_profiles/
@@ -306,9 +308,14 @@ agent_profiles/
 │   ├── profile.json
 │   ├── config.toml           # native codex config (model/effort/sandbox)
 │   └── config.smoke.toml     # smoke overlay: model_reasoning_effort -> low
-└── codex_workflow/           # the PR-review CI profile
-    ├── profile.json          # no `inherit` — auth is the OPENAI_API_KEY secret
-    └── config.toml           # gpt-6.1-sol, high, danger-full-access (container is the sandbox)
+├── codex_workflow/           # the PR-review CI profile (OpenAI API key)
+│   ├── profile.json          # no `inherit` — auth is the OPENAI_API_KEY secret
+│   ├── config.toml           # gpt-6.1-sol, high, danger-full-access (container is the sandbox)
+│   └── config.smoke.toml     # smoke overlay: effort -> low
+└── codex_workflow_bedrock/   # the PR-review CI default profile (Bedrock API key)
+    ├── profile.json          # no `inherit` — auth is the AWS_BEARER_TOKEN_BEDROCK secret
+    ├── config.toml           # openai.gpt-6.1-sol via codex's built-in amazon-bedrock provider
+    └── config.smoke.toml     # smoke overlay: effort -> low
 ```
 
 `profile.json` is a small manifest,
@@ -354,7 +361,7 @@ so a shipped profile's `model` may need adjusting for another account or an olde
 ### Benchmark vs. smoke
 
 `make benchmark ACR_AGENT_PROFILE=<name>` runs the **full suite at `MIN_RECALL=100`** on the **base** profile
-(the gate is a `MIN_RECALL` knob — the PR-review CI runs it *informational* at `MIN_RECALL=1`, since `codex_workflow` is not the reference config).
+(the gate is a `MIN_RECALL` knob — the PR-review CI runs it *informational* at `MIN_RECALL=1`, since the CI profile is not the reference config).
 `make smoke ACR_AGENT_PROFILE=<name>` runs a **2-problem subset at `MIN_RECALL=0`** on the **`.smoke` overlay**
 — tuned three ways for speed:
 

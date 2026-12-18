@@ -115,13 +115,13 @@ trap cleanup EXIT
 # Those files feed the grader only — never the reviewer.
 # Index line (TAB-separated): <id> <mode> <checkout> <remote> <arg> <n_real> <n_negative>
 #   checkout = commit (the snapshot to check out, both modes)
-#   remote   = fetch URL for `commit` (default upstream; only consumed in diff mode)
+#   remote   = fetch URL for `commit` (default LDOS; only consumed in diff mode)
 #   arg      = diff base ref (diff, e.g. HEAD^) | space-joined file targets (files)
 emit() {
   python3 - "$HERE/problems.yaml" "$SPEC" <<'PY'
 import sys, os, yaml
 docs = yaml.safe_load(open(sys.argv[1])); spec = sys.argv[2]
-DEFAULT_REMOTE = "https://github.com/asterinas/asterinas"
+DEFAULT_REMOTE = "https://github.com/ldos-project/asterinas"
 def block(d, n):
     t = d["target"]; loc = t.get("path") or ("<" + t["kind"] + ">")
     if t.get("lines"): loc += " lines " + str(t["lines"])

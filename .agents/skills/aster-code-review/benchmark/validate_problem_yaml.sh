@@ -64,7 +64,7 @@ for i, p in enumerate(docs):
     commit = p.get("commit")
     if not isinstance(commit, str) or not commit.strip():
         err("commit missing or not a non-empty string (the snapshot to check out)")
-    # `remote` (optional) is where `commit` is fetched from if absent; run.sh defaults it to upstream.
+    # `remote` (optional) is where `commit` is fetched from if absent; run.sh defaults it to LDOS.
     r = p.get("remote")
     if r is not None and (not isinstance(r, str) or not REMOTE_RE.match(r)):
         err("remote, if present, must be a fetch URL (https:// or git@)")

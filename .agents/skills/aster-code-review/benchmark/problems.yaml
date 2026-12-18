@@ -6,7 +6,7 @@
 #     use Markdown `backticks` around code — literal text in YAML.
 #   * `commit` (REQUIRED, top-level) is the snapshot every problem checks out (detached HEAD).
 #     `remote` (OPTIONAL, top-level) is where to fetch `commit` from if it is not already local;
-#     it defaults to https://github.com/asterinas/asterinas.
+#     it defaults to https://github.com/ldos-project/asterinas.
 #       - In `diff` mode `commit` must be a full 40-char SHA (it is fetched by SHA:
 #         PR-derived commits already sit on upstream main, synthetic ones are dangling
 #         on the fork).
@@ -1240,7 +1240,6 @@
 
 - problem_id: 0408-procfs-bug-fix-defects
   commit: ff021e0b89811c92069950a5a96ef41f9860de0b
-  remote: https://github.com/asterinas/asterinas
   source: >
     PR-derived from https://github.com/asterinas/asterinas/pull/2553. The PR
     body explicitly lists five procfs defects in snapshot
@@ -1380,7 +1379,6 @@
 
 - problem_id: 0409-sched-syscall-error-defects
   commit: cef527f372afeb78b5648048f7aaa631207e59bc
-  remote: https://github.com/asterinas/asterinas
   source: >
     PR-derived from https://github.com/asterinas/asterinas/pull/2575. The PR
     fixes scheduler syscall compatibility bugs in the pre-fix snapshot
@@ -1470,7 +1468,6 @@
 
 - problem_id: 0410-evdev-fixes-defects
   commit: 70eda539dfade526c28d44e6cb60c056c56cc06c
-  remote: https://github.com/asterinas/asterinas
   source: >
     PR-derived from https://github.com/asterinas/asterinas/pull/2616. The PR
     body identifies multiple evdev defects in snapshot
@@ -1616,7 +1613,6 @@
 
 - problem_id: 0411-ext2-super-block-defects
   commit: 34ebccb2e9cb984ae928a7289cb5829e6f335253
-  remote: https://github.com/asterinas/asterinas
   source: >
     PR-derived from https://github.com/asterinas/asterinas/pull/2675. The PR
     fixes three ext2 superblock defects in snapshot
@@ -1701,7 +1697,6 @@
 
 - problem_id: 0412-corrupted-elf-load-targets
   commit: bcf8f5e93c5898f38cd8c8dee2c35eab6abff49b
-  remote: https://github.com/asterinas/asterinas
   source: >
     PR-derived from https://github.com/asterinas/asterinas/pull/2777. The PR
     body explicitly calls out three corrupted-ELF problems in the base commit:
@@ -1776,7 +1771,6 @@
 
 - problem_id: 0414-vmar-heap-mapping-issues
   commit: 6d2ff13a639b9fff72842869cfd78f78ff21bbf2
-  remote: https://github.com/asterinas/asterinas
   source: >
     PR-derived from https://github.com/asterinas/asterinas/pull/2942. The PR
     body identifies three fixes in the base commit: heap lock ordering issues
@@ -1836,7 +1830,6 @@
 
 - problem_id: 0415-credentials-cap-and-id-syscalls
   commit: 5d0779bd832cc6ac029e6d4131586635c4cd4779
-  remote: https://github.com/asterinas/asterinas
   source: >
     PR-derived from https://github.com/asterinas/asterinas/pull/2952. The PR
     body explicitly identifies four Credentials bugs in the base commit: root
@@ -1931,7 +1924,6 @@
 
 - problem_id: 0416-fair-weight-update-race
   commit: f76b4508d4da5b6d0075fc1d89dc2a5e6a87294b
-  remote: https://github.com/asterinas/asterinas
   source: >
     PR-derived from https://github.com/asterinas/asterinas/pull/3190. The PR
     reports a race in the lock-free FairAttr weight-update protocol: a second
@@ -1970,7 +1962,6 @@
 
 - problem_id: 0417-sendfile-compatibility-defects
   commit: 43265692827968251230b20b8118c8a52cf49fdb
-  remote: https://github.com/asterinas/asterinas
   source: >
     PR-derived from https://github.com/asterinas/asterinas/pull/3226. The base
     implementation has six independent sendfile defects: a short write can
@@ -2120,7 +2111,6 @@
 
 - problem_id: 0419-osdk-hard-link-self-copy-truncation
   commit: 7f3a096428b9607793c312e065c8c778b73c9748
-  remote: https://github.com/asterinas/asterinas
   source: >
     PR-derived from https://github.com/asterinas/asterinas/pull/3304. The PR
     fixes an OSDK artifact corruption case in the base implementation:
@@ -2162,7 +2152,6 @@
 
 - problem_id: 0420-create-duplicate-check-and-ext2-slot-lookup
   commit: 7f3a096428b9607793c312e065c8c778b73c9748
-  remote: https://github.com/asterinas/asterinas
   source: >
     PR-derived from https://github.com/asterinas/asterinas/pull/3311. The PR
     addresses two issues in the base implementation: create-related VFS
@@ -2230,7 +2219,6 @@
 
 - problem_id: 0421-vsock-recv-partial-first-packet
   commit: b27cca2263b5512a83be3d7781da369ee19b53fe
-  remote: https://github.com/asterinas/asterinas
   source: >
     PR-derived from https://github.com/asterinas/asterinas/pull/3332. The
     receive path removes the first queued packet and resets

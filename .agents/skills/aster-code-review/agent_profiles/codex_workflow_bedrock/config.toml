@@ -1,0 +1,22 @@
+# Codex config for the GitHub PR-review workflow — Amazon Bedrock auth
+# (see .github/workflows/invoke_aster_code_review.yml).
+# Auth is the AWS_BEARER_TOKEN_BEDROCK secret (a Bedrock API key), inherited
+# from the workflow env. Codex's BUILT-IN `amazon-bedrock` provider checks it
+# first, then falls back to the AWS SDK credential chain; it owns the Bedrock
+# endpoint (base_url, wire_api = "responses"), so there is no custom
+# [model_providers.*] table and no OPENAI_API_KEY.
+#
+# `model` is PINNED for reproducibility; openai.gpt-6.1-sol is served by
+# Bedrock in us-east-1. The region below is REQUIRED for API-key auth.
+model = "openai.gpt-6.1-sol"
+model_reasoning_effort = "high"
+model_provider = "amazon-bedrock"
+
+# SANDBOX: same rationale as codex_workflow — the CI container already confines
+# the agent, and codex's bubblewrap sandbox cannot run in it.
+sandbox_mode = "danger-full-access"
+approval_policy = "never"
+
+# Only aws.region / aws.profile are user-settable on the built-in provider.
+[model_providers.amazon-bedrock.aws]
+region = "us-east-1"
