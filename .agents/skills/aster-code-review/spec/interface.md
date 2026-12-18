@@ -349,7 +349,7 @@ The review file is deliberately a plain Markdown artifact so it serves both audi
 
 ### CI commands
 
-On GitHub, a member triggers the skill on a PR with a `/aster-code-review` comment;
+On GitHub, a user listed in `ACR_ALLOWED_USERS` triggers the skill on a PR with a `/aster-code-review` comment;
 the CI mirrors the CLI/skill interface:
 
 | Comment | Runs | Posts |
