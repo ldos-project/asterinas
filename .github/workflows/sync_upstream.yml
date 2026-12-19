@@ -1,10 +1,9 @@
 name: Sync upstream
 
 # Every night, try to merge asterinas/asterinas main into our main. If the merge
-# is clean, push it to a rolling branch and open/update a DRAFT PR to main. Docker image
-# refs are not rewritten: the "Check licenses" PR workflow fails on any upstream
-# asterinas/* image or wrong-version ldosproject/* image, so a merge that lands in the
-# middle of an image upgrade shows up as an error instead of being silently "fixed".
+# is clean (after rewriting Docker image refs), push it to a rolling branch and
+# open/update a DRAFT PR to main. The "Check licenses" PR workflow
+# flags any leftover upstream asterinas/* image.
 # If the merge conflicts, commit the conflict markers as-is and open a DRAFT PR whose
 # body lists the conflicted files and a command to recreate the 3-way diff locally.
 # If that PR is still open and a human has pushed commits to the sync branch, the
@@ -173,6 +172,7 @@ jobs:
           fi
 
           git merge --no-ff --no-commit "$UPSTREAM_SHA" || true
+          python3 tools/merge-tool/resolve_image_conflicts.py | tee "$RUNNER_TEMP/resolve.log"
 
           unmerged=$(git diff --name-only --diff-filter=U)
           markers=$(git diff --cached --name-only -z | xargs -0 -r grep -lE '^(<<<<<<<|>>>>>>>)( |$)' 2>/dev/null || true)
@@ -239,7 +239,7 @@ jobs:
             echo "Automated nightly merge of [asterinas/asterinas](https://github.com/asterinas/asterinas) \`main\` (\`${{ steps.merge.outputs.range }}\`)."
             echo
             if [ "$status" = "clean" ]; then
-              echo "The merge was conflict-free. The \"Check licenses\" check fails if it brought in any upstream or wrong-version Docker image ref."
+              echo "The merge was conflict-free after rewriting Docker image refs with \`tools/merge-tool/resolve_image_conflicts.py\`."
             else
               echo "> [!WARNING]"
               echo "> **This merge has conflicts.** Git's conflict markers are committed as-is in the merge commit, then mergiraf's resolutions in a second commit (draft PR; CI may fail while conflicts remain)."
@@ -274,6 +274,7 @@ jobs:
               echo "git fetch upstream main"
               echo "git switch -c recreate-upstream-sync $ours"
               echo "git -c merge.conflictstyle=diff3 merge --no-ff --no-commit $theirs"
+              echo "python3 tools/merge-tool/resolve_image_conflicts.py   # rewrite Docker image refs, as the workflow does"
               echo '```'
               echo "Use this only to inspect the original conflict. Do not force-push it to this branch: that would discard mergiraf's commit."
               echo "</details>"
@@ -284,6 +285,13 @@ jobs:
             echo
             git log --format='- %h %s' ${{ steps.commit.outputs.merge_sha }}^1..${{ steps.commit.outputs.merge_sha }}^2 | head -200
             echo
+            echo "</details>"
+            echo
+            echo "<details><summary>Image ref rewrites</summary>"
+            echo
+            echo '```'
+            cat "$RUNNER_TEMP/resolve.log"
+            echo '```'
             echo "</details>"
           } > "$RUNNER_TEMP/pr-body.md"
 
