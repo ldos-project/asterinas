@@ -33,20 +33,20 @@ name: "Invoke the aster-code-review skill"
 #
 # SECURITY. The comment body is read via an env var, never interpolated into a
 # shell with ${{ }} (that would be an Actions injection). `triage` runs the trusted
-# (default-branch) parser and gates on author_association, so a PR-modified parser
+# (default-branch) parser and gates on ACR_ALLOWED_USERS, so a PR-modified parser
 # never runs in a privileged context and cannot widen what the `run` job does.
 # `run` additionally RE-VALIDATES every value (paths, problem ids) before it reaches
-# a command — defence in depth. The trigger is gated to write-access roles only
-# (owner/member/collaborator); NOT CONTRIBUTOR, which merely means "has had a PR
-# merged" — no write access, a wide and largely-untrusted set. Anyone else gets a
-# polite "no permission" reply.
+# a command — defence in depth. Set ACR_ALLOWED_USERS to a JSON array of GitHub
+# logins, e.g. ["alice", "bob"]. Both the requester and anyone rerunning a job
+# must be listed. An unset, empty or invalid list denies everyone.
 #
 # FIXME(security): SECRET EXFILTRATION — KNOWN, NOT YET FIXED. The `run` job checks
 # out the PR head and executes the PR's OWN skill scripts and reads its OWN coding
-# guidelines with OPENAI_API_KEY (and GH_TOKEN) in the environment, so a malicious
-# fork PR can edit those in-tree files to leak the secret (see the "Review the PR"
-# step). The gate to write-access members limits WHO can trigger it, but not what
-# the checked-out code does once triggered. The intended fix (deferred) is to run a
+# guidelines with the LLM credentials (OPENAI_API_KEY / AWS_BEARER_TOKEN_BEDROCK)
+# and GH_TOKEN in the environment, so a malicious fork PR can edit those in-tree
+# files to leak the secret (see the "Review the PR" step). The allowlist
+# limits WHO can trigger it, but not what the checked-out code does once
+# triggered. The intended fix (deferred) is to run a
 # TRUSTED skill, not the PR's: check out the base repo's default branch, overlay its
 # skill onto the PR workspace (benchmark/overlay_skill.sh) and point
 # ACR_GUIDELINE_ROOT at its guidelines, repoint the review + post steps at that
@@ -54,7 +54,7 @@ name: "Invoke the aster-code-review skill"
 # must run the PR's skill by design, so they keep this risk regardless.
 #
 # NOTE: auto-running smoke on skill/guideline changes is deferred — `pull_request`
-# gives fork PRs no secrets (no OPENAI_API_KEY). Use `/aster-code-review smoke`.
+# gives fork PRs no secrets (no LLM API secrets). Use `/aster-code-review smoke`.
 
 on:
   issue_comment:
@@ -105,6 +105,20 @@ jobs:
       base_sha:  ${{ steps.triage.outputs.base_sha }}
       base_ref:  ${{ steps.triage.outputs.base_ref }}
     steps:
+      - name: Check review permissions
+        id: access
+        continue-on-error: true  # Let triage reply to unauthorized commands.
+        env: &access_env
+          ACR_ALLOWED_USERS: ${{ vars.ACR_ALLOWED_USERS }}
+        run: &check_access |
+          jq -en '
+            (try (env.ACR_ALLOWED_USERS | fromjson) catch [])
+            | type == "array" and all(.[]; type == "string" and length > 0)
+              and (map(ascii_downcase) |
+                index(env.GITHUB_ACTOR | ascii_downcase) != null and
+                index(env.GITHUB_TRIGGERING_ACTOR | ascii_downcase) != null)
+          ' > /dev/null
+
       # Check out the code that TRIGGERED the workflow (the default-branch SHA for
       # an issue_comment). Its parser is trusted; the PR's copy is never run here.
       - uses: actions/checkout@v4
@@ -116,7 +130,7 @@ jobs:
           REPO: ${{ github.repository }}
           EVENT_NAME: ${{ github.event_name }}
           COMMENT_BODY: ${{ github.event.comment.body }}
-          AUTHOR_ASSOC: ${{ github.event.comment.author_association }}
+          ACCESS: ${{ steps.access.outcome }}
           ISSUE_NUMBER: ${{ github.event.issue.number }}
           DISPATCH_PR: ${{ inputs.pr_number }}
           DISPATCH_CMD: ${{ inputs.command }}
@@ -130,7 +144,6 @@ jobs:
           if [ "$EVENT_NAME" = workflow_dispatch ]; then
             PR_NUMBER="$DISPATCH_PR"
             SRC="/aster-code-review ${DISPATCH_CMD}"
-            privileged=1                              # dispatch already requires write access
           else
             PR_NUMBER="$ISSUE_NUMBER"
             SRC="$COMMENT_BODY"
@@ -140,18 +153,15 @@ jobs:
               echo "::notice::No /aster-code-review command at the start of a line; ignoring."
               exit 0
             fi
-            # Write-access roles only. NOT CONTRIBUTOR: that just means the author
-            # has had a PR merged before — no write access — so it is a wide,
-            # largely-untrusted audience we must not hand a secret-bearing run to.
-            case "$AUTHOR_ASSOC" in
-              OWNER|MEMBER|COLLABORATOR) privileged=1 ;;
-              *) privileged=0 ;;
-            esac
           fi
           echo "pr_number=$PR_NUMBER" >> "$GITHUB_OUTPUT"
 
           # 2) Privilege: reply and stop if the author cannot run it.
-          if [ "$privileged" != 1 ]; then
+          if [ "$ACCESS" != success ]; then
+            if [ "$EVENT_NAME" = workflow_dispatch ]; then
+              echo "::error::Review access denied. Check ACR_ALLOWED_USERS."
+              exit 1
+            fi
             {
               echo "👋 Thanks for the ping! The \`/aster-code-review\` command runs the review bot on this PR, but it is limited to the repository's members and collaborators, so I can't start it for you."
               echo
@@ -237,11 +247,21 @@ jobs:
     # This tag is pinned deliberately and is not updated by tools/bump_version.sh.
     container:
       image: ldosproject/asterinas:0.19.0-ldos-20261214
+    env:
+      # Agent profile for the review/self-test (repo variable overrides):
+      #   codex_workflow_bedrock — Amazon Bedrock (AWS_BEARER_TOKEN_BEDROCK secret)
+      #   codex_workflow         — OpenAI API key (OPENAI_API_KEY secret)
+      ACR_AGENT_PROFILE: ${{ vars.ACR_AGENT_PROFILE || 'codex_workflow_bedrock' }}
     timeout-minutes: 60          # headroom for a full `benchmark`; review/smoke finish far sooner
     permissions:
       contents: read
       pull-requests: write
     steps:
+      # A rerun of this job alone skips triage. Check both actors before checkout.
+      - name: Check review permissions
+        env: *access_env
+        run: *check_access
+
       # TODO: Pre-install Github CLI inside the Asterinas development Docker image.
       - name: Install GitHub CLI
         # The dev image has no `gh`; fetch the latest release binary (curl + tar are present).
@@ -304,14 +324,15 @@ jobs:
 
       # --- review modes: run the skill, post inline comments ------------------
       # FIXME(security): this step runs the PR's OWN aster_code_review.sh (and the
-      # scripts + guidelines it pulls in) with OPENAI_API_KEY in the environment, so
-      # a malicious fork PR can exfiltrate the secret. Deferred; see the SECURITY /
-      # SECRET EXFILTRATION note in the header for the intended trusted-skill fix.
+      # scripts + guidelines it pulls in) with the LLM credentials (OpenAI key and/or
+      # Bedrock key) in the environment, so a malicious fork PR can exfiltrate the
+      # secret. Deferred; see the SECURITY / SECRET EXFILTRATION note in the header
+      # for the intended trusted-skill fix.
       - name: Review the PR
         if: needs.triage.outputs.kind == 'review'
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          ACR_AGENT_PROFILE: codex_workflow
+          AWS_BEARER_TOKEN_BEDROCK: ${{ secrets.AWS_BEARER_TOKEN_BEDROCK }}
           MODE: ${{ needs.triage.outputs.mode }}
           PATHS: ${{ needs.triage.outputs.paths }}
           BASE_SHA: ${{ needs.triage.outputs.base_sha }}
@@ -351,6 +372,7 @@ jobs:
         id: selftest
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          AWS_BEARER_TOKEN_BEDROCK: ${{ secrets.AWS_BEARER_TOKEN_BEDROCK }}
           TARGET: ${{ needs.triage.outputs.target }}
           PROBLEMS: ${{ needs.triage.outputs.problems }}
         run: |
@@ -364,10 +386,10 @@ jobs:
           # capture the code so the report step always runs and the verdict is posted.
           set +e
           if [ "$TARGET" = smoke ]; then
-            make smoke ACR_AGENT_PROFILE=codex_workflow PROBLEMS="$PROBLEMS" 2>&1 | tee "$GITHUB_WORKSPACE/run.log"
+            make smoke ACR_AGENT_PROFILE="$ACR_AGENT_PROFILE" PROBLEMS="$PROBLEMS" 2>&1 | tee "$GITHUB_WORKSPACE/run.log"
           else
-            # informational: report recall, don't fail the check on <100% (codex_workflow != reference config)
-            make benchmark ACR_AGENT_PROFILE=codex_workflow MIN_RECALL=1 PROBLEMS="$PROBLEMS" 2>&1 | tee "$GITHUB_WORKSPACE/run.log"
+            # informational: report recall, don't fail the check on <100% ($ACR_AGENT_PROFILE != reference config)
+            make benchmark ACR_AGENT_PROFILE="$ACR_AGENT_PROFILE" MIN_RECALL=1 PROBLEMS="$PROBLEMS" 2>&1 | tee "$GITHUB_WORKSPACE/run.log"
           fi
           rc=${PIPESTATUS[0]}
           set -e
