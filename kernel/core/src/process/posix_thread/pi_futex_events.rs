@@ -10,6 +10,7 @@
 //! Event delivery never waits for observers. If a strong observer's ring is
 //! full, the event is dropped. The queue is exported at `/oqueues/futex/pi/events`.
 
+use ostd::orpc::oqueue::Projectable;
 use serde::Serialize;
 
 use crate::{
@@ -21,7 +22,7 @@ use crate::{
 };
 
 /// An event on a PI futex.
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Copy, Debug, Serialize, Projectable)]
 pub(crate) struct PiFutexEvent {
     /// The monotonic time of the event, in nanoseconds.
     pub time_ns: u64,
@@ -111,7 +112,7 @@ pub(crate) fn policy_of(thread: &Thread) -> SchedPolicyView {
 #[cfg(not(baseline_asterinas))]
 mod imp {
     use ostd::{
-        orpc::oqueue::{GenericOQueueRef, OQueue as _, OQueueBase as _, RefProducer, registry},
+        orpc::oqueue::{OQueue as _, OQueueBuilder, RefProducer},
         path,
     };
     use spin::Once;
@@ -122,9 +123,10 @@ mod imp {
 
     pub(crate) fn init() {
         PRODUCER.call_once(|| {
-            let path = path!(futex.pi.events);
-            let oqueue = GenericOQueueRef::new(1024, path.clone());
-            registry::register(&path, &oqueue.as_any_oqueue());
+            let oqueue = OQueueBuilder::new()
+                .default_buffer_length(1024)
+                .path(path!(futex.pi.events))
+                .build();
             oqueue
                 .attach_ref_producer()
                 .expect("a new OQueue always allows a ref producer")
