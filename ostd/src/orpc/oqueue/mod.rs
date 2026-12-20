@@ -128,6 +128,7 @@ pub mod projection;
 pub mod registry;
 pub mod reply;
 mod single_thread_ring_buffer;
+pub mod summarizer;
 
 pub use default_projection::{DefaultProjection, OID, OpaqueId, Projectable, projectable};
 pub use element::{Element, ElementDescriptor, LifetimelessElementDescriptor};
@@ -141,6 +142,7 @@ pub use oqueue_builder::{OQueueBuilder, Visibility};
 use ostd_macros::ostd_error;
 pub use projection::Projection;
 use snafu::Snafu;
+pub use summarizer::Summarizer;
 
 use self::implementation::{InlineObserverKey, ObserverKey, WakeEvent};
 use crate::{
@@ -576,6 +578,7 @@ impl<D: ElementDescriptor + 'static> WeakAnyOQueueRef<D> {
 
 /// An attachment to an OQueue which allows transferring ownership of messages from the producer to
 /// the consumer without copying or cloning.
+#[must_use = "dropping the handle detaches the producer"]
 pub struct ValueProducer<T: 'static> {
     oqueue: Arc<implementation::OQueueImplementation<LifetimelessElementDescriptor<T>>>,
 }
@@ -627,6 +630,7 @@ impl<T: Send + 'static> ValueProducer<T> {
 /// There can be no consumers since the message is not moved into the OQueue.
 ///
 /// Use [`RefProducer`] any time you would need to explicitly specify the type parameter.
+#[must_use = "dropping the handle detaches the producer"]
 pub struct GenericRefProducer<D: ElementDescriptor> {
     oqueue: Arc<implementation::OQueueImplementation<D>>,
 }
@@ -656,6 +660,7 @@ pub type RefProducer<T> = GenericRefProducer<<T as Element>::Descriptor>;
 
 /// An attachment to an OQueue which allows consuming values from the OQueue. Consuming the value
 /// takes ownership.
+#[must_use = "dropping the handle detaches the consumer"]
 pub struct Consumer<T: 'static> {
     oqueue: Arc<implementation::OQueueImplementation<LifetimelessElementDescriptor<T>>>,
     _phantom: PhantomData<Cell<()>>,
@@ -730,6 +735,7 @@ impl<T: Send + 'static> Consumer<T> {
 
 /// A handle to an inline consumer. That consumer will be detached and no longer called when this is
 /// dropped.
+#[must_use = "dropping the handle detaches the inline consumer"]
 pub struct InlineConsumer<T: 'static> {
     oqueue: Arc<implementation::OQueueImplementation<LifetimelessElementDescriptor<T>>>,
     _phantom: PhantomData<Cell<()>>,
@@ -755,6 +761,7 @@ type ConvertToInlineFn<U> = fn(
 ) -> Result<InlineObserverKey, OQueueError>;
 
 /// An attachment to an OQueue which allows observing events from the OQueue.
+#[must_use = "dropping the handle detaches the strong observer"]
 pub struct StrongObserver<U> {
     oqueue: Option<Arc<dyn implementation::UntypedOQueueImplementation>>,
     observer_id: ObserverKey,
@@ -868,10 +875,29 @@ impl<U: Copy + Send + 'static> StrongObserver<U> {
             _phantom: PhantomData,
         })
     }
+
+    /// Attaches a summarizer in place of this strong observer. The summarizer will process each
+    /// message observed by the strong observer. The summary is available via the
+    /// [`SummarizerObserver::summarizer`] method on the returned handle.
+    pub fn summarize<S: Summarizer<U>>(
+        self,
+        summarizer: S,
+    ) -> Result<SummarizerObserver<S>, OQueueError> {
+        let summarizer = Arc::new(summarizer);
+        let observer = self.strong_observe_inline({
+            let summarizer = summarizer.clone();
+            move |value| summarizer.update(value)
+        })?;
+        Ok(SummarizerObserver {
+            _observer: observer,
+            summarizer,
+        })
+    }
 }
 
 /// A handle for an inline strong observer. The strong observer function will no longer be called
 /// when this value is dropped.
+#[must_use = "dropping the handle detaches the strong observer"]
 pub struct InlineStrongObserver {
     oqueue: Arc<dyn implementation::UntypedOQueueImplementation>,
     inline_observer_id: InlineObserverKey,
@@ -882,6 +908,22 @@ impl Drop for InlineStrongObserver {
     fn drop(&mut self) {
         self.oqueue
             .detach_inline_strong_observer(self.inline_observer_id);
+    }
+}
+
+/// An attached summarizer, updated until the handle is dropped.
+#[must_use = "dropping the handle detaches the summarizer"]
+pub struct SummarizerObserver<S> {
+    // Dropping the attachment first means that the summarizer's drop will run in the context
+    // dropping this object instead of inside the OQueue implementation with a lock held.
+    _observer: InlineStrongObserver,
+    summarizer: Arc<S>,
+}
+
+impl<S> SummarizerObserver<S> {
+    /// Returns the summarizer receiving updates from this queue.
+    pub fn summarizer(&self) -> &S {
+        &self.summarizer
     }
 }
 
@@ -915,6 +957,7 @@ impl Sub<usize> for Cursor {
 }
 
 /// An attachment to an OQueue which allows reading values from the history of the OQueue.
+#[must_use = "dropping the handle detaches the weak observer"]
 pub struct WeakObserver<U: Copy + Send> {
     oqueue: Arc<dyn implementation::UntypedOQueueImplementation>,
     observer_id: ObserverKey,
