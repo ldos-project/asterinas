@@ -125,6 +125,10 @@ mod single_thread_ring_buffer;
 pub use default_projection::{DefaultProjection, OID, OpaqueId, Projectable, projectable};
 pub use element::{Element, ElementDescriptor, LifetimelessElementDescriptor};
 pub use export::{CborProducer, CborReader, OQueueExport, ProduceCborError};
+#[doc(hidden)]
+pub use ostd_macros::OQueueTypeMetadata;
+#[doc(hidden)]
+pub mod metadata;
 pub use implementation::WakeHook;
 use ostd_macros::ostd_error;
 pub use projection::Projection;
