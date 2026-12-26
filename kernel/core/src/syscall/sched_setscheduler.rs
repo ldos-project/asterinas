@@ -5,6 +5,7 @@ use ostd::mm::VmIo;
 use super::{
     SyscallReturn,
     sched_getattr::{LinuxSchedAttr, access_sched_attr_with},
+    sched_setattr::{check_sched_policy_permission, update_sched_attr_with},
 };
 use crate::{prelude::*, thread::Tid};
 
@@ -15,7 +16,7 @@ pub(super) fn sys_sched_setscheduler(
     ctx: &Context,
 ) -> Result<SyscallReturn> {
     if addr == 0 {
-        return_errno_with_message!(Errno::EINVAL, "invalid user space address");
+        return Err(errno!(EINVAL, "invalid user space address"));
     }
 
     let prio = ctx.user_space().read_val(addr)?;
@@ -27,6 +28,7 @@ pub(super) fn sys_sched_setscheduler(
     };
 
     let policy = attr.try_into()?;
+    check_sched_policy_permission(policy, ctx)?;
     access_sched_attr_with(tid, ctx, |attr| {
         attr.set_policy(policy);
         Ok(())

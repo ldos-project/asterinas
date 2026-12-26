@@ -19,7 +19,7 @@
 //!   the page array, commits pages on demand, and is the abstraction shared
 //!   with page-fault and mapping code.
 //! - [`CachePage`] stores cached page contents, while
-//!   [`cache_page::PageState`] records whether those contents are uninitialized,
+//!   [`cache_page::PageFlags`] records whether those contents are uninitialized,
 //!   clean, or dirty.
 //! - [`PageCacheBackend`] is the storage-facing contract used
 //!   to make a page readable or durable. [`BlockAsPageCacheBackend`] is a
@@ -39,14 +39,13 @@
 //! is accessed.
 //!
 //! Stay at [`PageCache`] when the caller is operating in filesystem terms. Drop
-//! to [`Vmo`] only when code needs the lower-level memory-object interface
+//! to [`VmoHandle`] only when code needs the lower-level memory-object interface
 //! directly, such as `mmap` setup or page-fault handling.
 //!
 //! # Synchronization Model
 //!
 //! The page-cache subsystem serializes per-page state transitions, including
-//! the backend page states in [`cache_page::PageState`] and the auxiliary
-//! writeback tracking bit in [`CachePageMeta`].
+//! the state and writeback bits in [`cache_page::PageFlags`].
 //!
 //! [`PageCache`] is stored inside a filesystem-level lock or inode lock. It
 //! prevents conflicting buffered I/O and resizing. However, it cannot prevent
@@ -56,21 +55,22 @@
 //!
 //! A complete overview of how cached file I/O ("read"/"write" below),
 //! `O_DIRECT` file I/O ("read (direct)"/"write (direct)"), page cache
-//! management operations ("resize"/"flush"/"evict"), and page faults
+//! management operations ("resize"/"flush"/"evict"/"reclaim"), and page faults
 //! ("fault (load)"/"fault (store)") interact with each other when they are
 //! invoked concurrently is shown below.
 //!
-//! |                | read            | write           | read (direct) | write (direct)  | resize      | flush       | evict       | fault (load) | fault (store) |
-//! |----------------|-----------------|-----------------|---------------|-----------------|-------------|-------------|-------------|--------------|---------------|
-//! | read           | N/A             |                 |               |                 |             |             |             |              |               |
-//! | write          | inode*          | inode*          |               |                 |             |             |             |              |               |
-//! | read (direct)  | N/A             | (flush)         | N/A           |                 |             |             |             |              |               |
-//! | write (direct) | (flush + evict) | (flush + evict) | inode*        | inode*          |             |             |             |              |               |
-//! | resize         | inode           | inode           | inode         | inode           | inode       |             |             |              |               |
-//! | flush          | N/A             | page            | (flush)       | (flush + evict) | rmap + page | rmap + page |             |              |               |
-//! | evict          | N/A             | page            | (flush)       | (flush + evict) | rmap + page | rmap + page | rmap + page |              |               |
-//! | fault (load)   | N/A             | N/A             | N/A           | (flush + evict) | PT + xarray | N/A         | PT + page   | N/A          |               |
-//! | fault (store)  | N/A             | N/A             | (flush)       | (flush + evict) | PT + xarray | PT + page   | PT + page   | N/A          | N/A           |
+//! |                | read            | write           | read (direct) | write (direct)  | resize      | flush       | evict       | fault (load) | fault (store) | reclaim     |
+//! |----------------|-----------------|-----------------|---------------|-----------------|-------------|-------------|-------------|--------------|---------------|-------------|
+//! | read           | N/A             |                 |               |                 |             |             |             |              |               |             |
+//! | write          | inode*          | inode*          |               |                 |             |             |             |              |               |             |
+//! | read (direct)  | N/A             | (flush)         | N/A           |                 |             |             |             |              |               |             |
+//! | write (direct) | (flush + evict) | (flush + evict) | inode*        | inode*          |             |             |             |              |               |             |
+//! | resize         | inode           | inode           | inode         | inode           | inode       |             |             |              |               |             |
+//! | flush          | N/A             | page            | (flush)       | (flush + evict) | rmap + page | rmap + page |             |              |               |             |
+//! | evict          | N/A             | page            | (flush)       | (flush + evict) | rmap + page | rmap + page | rmap + page |              |               |             |
+//! | fault (load)   | N/A             | N/A             | N/A           | (flush + evict) | PT + xarray | N/A         | PT + page   | N/A          |               |             |
+//! | fault (store)  | N/A             | N/A             | (flush)       | (flush + evict) | PT + xarray | PT + page   | PT + page   | N/A          | N/A           |             |
+//! | reclaim        | N/A             | page            | N/A           | N/A             | rmap + page | rmap + page | rmap + page | TODO         | TODO          | rmap + page |
 //!
 //! The annotations in the table are explained below.
 //!
@@ -90,10 +90,9 @@
 //!    yet enforced at the page cache layer or the Rust type level (i.e.,
 //!    [`PageCache`] operations do not yet take `&mut self`).
 //!
-//!  - In this table, `flush` and `evict` are assumed to be able to be called
-//!    without holding the inode lock (e.g., under memory pressure). But as we
-//!    have not implemented any related mechanisms, they can currently only be
-//!    called from the filesystem while holding at least the inode read lock.
+//!  - Explicit `flush` and `evict` are called by filesystems while holding at
+//!    least the inode read lock. Background reclaim uses a separate `reclaim`
+//!    interface without holding a filesystem or inode lock.
 //!
 //!  - For interactions between page faults and page cache management, the
 //!    correct order of multiple locks is important to ensure that the cached
@@ -116,16 +115,23 @@ use aster_block::{
 };
 use io_util::batch::IoBatch;
 use ostd::mm::{Segment, VmIo, VmIoFill};
+use smallvec::SmallVec;
 
 use crate::prelude::*;
 
 mod cache_page;
+mod error_record;
+mod readahead;
+mod reclaim;
 #[cfg(ktest)]
 mod tests;
 mod vmo;
 
 pub(crate) use cache_page::{CachePage, CachePageExt, CachePageMeta, LockedCachePage};
-pub use vmo::Vmo;
+pub(crate) use error_record::{ErrorObserver, ErrorRecord};
+pub use readahead::Readahead;
+pub(super) use reclaim::init_in_first_kthread;
+pub use vmo::{Vmo, VmoHandle};
 pub(crate) use vmo::{VmoCommitError, VmoFlags, VmoMapMode, VmoOptions};
 
 /// The page cache for a file-like object.
@@ -147,7 +153,7 @@ pub(crate) use vmo::{VmoCommitError, VmoFlags, VmoMapMode, VmoOptions};
 /// in-memory filesystems can use [`PageCache::new_anon`] to get the same
 /// buffered-I/O interface without a backend.
 ///
-/// A `PageCache` is more than just an `Arc<Vmo>` wrapper. It acts as a unique
+/// A `PageCache` is more than just a [`VmoHandle`] wrapper. It acts as a unique
 /// handle to the underlying [`Vmo`], enabling additional operations and
 /// enforcing the correct concurrency contract (see the module-level
 /// documentation of [`crate::vm::page_cache`]). Typically, a user (such as a
@@ -160,7 +166,7 @@ pub(crate) use vmo::{VmoCommitError, VmoFlags, VmoMapMode, VmoOptions};
 /// memory mapping or page-fault code must operate on the underlying [`Vmo`]
 /// directly.
 #[derive(Debug)]
-pub(crate) struct PageCache(Arc<Vmo>);
+pub(crate) struct PageCache(VmoHandle);
 
 impl PageCache {
     /// Creates a page cache with a backend and the specified initial capacity
@@ -178,8 +184,8 @@ impl PageCache {
         Ok(Self(VmoOptions::new_anon(size).alloc()?))
     }
 
-    /// Returns the wrapped [`Vmo`].
-    pub(crate) fn as_vmo(&self) -> &Arc<Vmo> {
+    /// Returns the wrapped [`VmoHandle`].
+    pub(crate) fn as_vmo(&self) -> &VmoHandle {
         &self.0
     }
 
@@ -280,7 +286,7 @@ impl PageCache {
             if let Some(backed_vmo) = vmo.as_backed_vmo() {
                 backed_vmo.decommit_pages(locked_rmap, locked_pages, &decommit_range)?;
             } else {
-                vmo.decommit_anon_pages(locked_rmap, locked_pages, decommit_range)?;
+                vmo.decommit_unbacked_pages(locked_rmap, locked_pages, decommit_range)?;
             }
         }
 
@@ -299,6 +305,9 @@ impl PageCache {
     ///
     /// If the given range exceeds the current size of the page cache, only the pages within
     /// the valid range will be flushed.
+    ///
+    /// Reports errors from this flush. Callers must check historical errors
+    /// separately after synchronization, even if the cache is empty.
     pub(crate) fn flush_range(&self, range: Range<usize>) -> Result<()> {
         let Some(vmo) = self.0.as_backed_vmo() else {
             return Ok(());
@@ -307,19 +316,29 @@ impl PageCache {
         vmo.flush_dirty_pages(&range)
     }
 
-    /// Evicts clean pages within the specified range from the page cache.
+    /// Evicts clean pages overlapping the specified range from the page cache.
     ///
-    /// Only pages in the `UpToDate` state are removed. Dirty and uninitialized
-    /// pages are left in place. This is useful for invalidating cached data that
-    /// is no longer needed and can be re-read from the backend if necessary
-    /// (e.g., before direct I/O operations).
-    #[cfg_attr(not(ktest), expect(dead_code))]
+    /// With a live backend, removal is limited to initialized clean pages.
+    /// For an anonymous cache or a cache whose backend has expired, all
+    /// overlapping pages are discarded.
+    ///
+    /// Callers must hold the filesystem-level lock that serializes operations
+    /// in the target range. Partial boundary pages are evicted in full; callers
+    /// such as hole punching must preserve bytes outside the range separately.
     pub(crate) fn evict_range(&self, range: Range<usize>) -> Result<()> {
-        let Some(vmo) = self.0.as_backed_vmo() else {
-            return Ok(());
-        };
+        if let Some(vmo) = self.0.as_backed_vmo() {
+            return vmo.evict_up_to_date_pages(&range);
+        }
 
-        vmo.evict_up_to_date_pages(&range)
+        let range = range.start..range.end.min(self.size());
+        if range.is_empty() {
+            return Ok(());
+        }
+
+        let locked_rmap = self.0.rmap().lock();
+        let locked_pages = self.0.pages.lock();
+        self.0
+            .decommit_unbacked_pages(locked_rmap, locked_pages, range)
     }
 
     /// Flushes dirty pages and then evicts clean pages in the specified range.
@@ -343,12 +362,46 @@ impl PageCache {
     pub(crate) fn fill_zeros(&self, range: Range<usize>) -> Result<()> {
         self.0.fill_zeros(range)
     }
+
+    /// Reads exactly `len` bytes using the open file's readahead when available.
+    ///
+    /// Has the same writer and zero-length semantics as [`crate::util::ReadWithLen::read_with_len`].
+    pub(crate) fn read_buffered_with_len(
+        &self,
+        offset: usize,
+        writer: &mut VmWriter,
+        len: usize,
+        readahead: Option<&Readahead>,
+    ) -> ostd::Result<()> {
+        debug_assert!(len <= writer.avail());
+        if len == 0 {
+            return Ok(());
+        }
+
+        {
+            let mut limited_writer = writer.clone_exclusive();
+            limited_writer.limit(len);
+            self.read_buffered(offset, &mut limited_writer, readahead)?;
+        }
+        writer.skip(len);
+        Ok(())
+    }
+
+    /// Reads through the page cache, using an open file's readahead when available.
+    pub(crate) fn read_buffered(
+        &self,
+        offset: usize,
+        writer: &mut VmWriter,
+        readahead: Option<&Readahead>,
+    ) -> ostd::Result<()> {
+        self.0.read(offset, writer, readahead)?;
+        Ok(())
+    }
 }
 
 impl VmIo for PageCache {
     fn read(&self, offset: usize, writer: &mut VmWriter) -> ostd::Result<()> {
-        self.0.read(offset, writer)?;
-        Ok(())
+        self.read_buffered(offset, writer, None)
     }
 
     // TODO: This should require `&mut` to ensure that the caller holds the
@@ -371,6 +424,31 @@ impl VmIo for PageCache {
 /// block-device BIOs, such as network filesystems. Filesystems backed by block
 /// devices usually implement [`BlockAsPageCacheBackend`] instead.
 pub(crate) trait PageCacheBackend: Sync + Send {
+    /// Returns this data stream's writeback error record, if independently tracked.
+    ///
+    /// File data backends return `Some` for per-open error reporting through
+    /// `fsync` and `fdatasync`. All VMOs for the same stream share this record,
+    /// which must be distinct from [`Self::fs_error_record`].
+    ///
+    /// The default `None` suits shared metadata caches, such as inode tables,
+    /// whose failures are recorded only in [`Self::fs_error_record`].
+    ///
+    /// Its presence and identity must remain stable for the backend's lifetime.
+    fn local_error_record(&self) -> Option<&Arc<ErrorRecord>> {
+        None
+    }
+
+    /// Returns the owning filesystem's aggregate writeback error record.
+    ///
+    /// All data and metadata backends of one filesystem share this record
+    /// for `syncfs` error reporting, even before that reporting is implemented.
+    /// Its identity must remain stable throughout the backend's lifetime.
+    ///
+    /// Failed writeback completions must update this and any local record
+    /// before clearing writeback state and waking waiters.
+    /// Submission errors are returned directly; successful writes do not clear history.
+    fn fs_error_record(&self) -> &Arc<ErrorRecord>;
+
     /// Reads a page from the backend asynchronously.
     ///
     /// The caller may try to pass an index that exceeds the size of the
@@ -388,7 +466,6 @@ pub(crate) trait PageCacheBackend: Sync + Send {
     ///
     /// Backends that can process several pages in one request should override
     /// this method. The default implementation submits each page separately.
-    #[expect(dead_code)]
     fn read_pages_async(&self, pages: PageRun<'_>, io_batch: &mut IoBatch) -> Result<()> {
         for (idx, locked_page) in pages.into_indexed() {
             self.read_page_async(idx, locked_page, io_batch)?;
@@ -495,7 +572,7 @@ impl<'a> PageRun<'a> {
         io_batch: &mut IoBatch,
     ) -> Result<()> {
         if self.len() < len {
-            return_errno_with_message!(Errno::EINVAL, "page run is shorter than len");
+            return Err(errno!(EINVAL, "page run is shorter than len"));
         }
 
         let max_segments = block_device.metadata().max_nr_segments_per_bio.max(1);
@@ -537,12 +614,15 @@ impl<'a> PageRun<'a> {
         block_device: &dyn BlockDevice,
         start_bid: Bid,
         len: usize,
+        backend: &dyn BlockAsPageCacheBackend,
         io_batch: &mut IoBatch,
     ) -> Result<()> {
         if self.len() < len {
-            return_errno_with_message!(Errno::EINVAL, "page run is shorter than len");
+            return Err(errno!(EINVAL, "page run is shorter than len"));
         }
 
+        let local_error_record = backend.local_error_record();
+        let fs_error_record = backend.fs_error_record();
         let max_segments = block_device.metadata().max_nr_segments_per_bio.max(1);
         let mut start_bid = start_bid;
         let mut remaining_pages = len;
@@ -552,31 +632,29 @@ impl<'a> PageRun<'a> {
             let mut bio_segments = Vec::with_capacity(nr_pages);
             let mut pages = Vec::with_capacity(nr_pages);
             for locked_page in self.by_ref().take(nr_pages) {
-                let (bio_segment, page) = prepare_write_page_segment(locked_page);
+                let (bio_segment, locked_page) = prepare_write_page_segment(locked_page);
                 bio_segments.push(bio_segment);
-                pages.push(page);
+                pages.push(locked_page);
             }
 
-            let pages = Arc::new(pages);
-            let completion_pages = pages.clone();
+            let local_error_record = local_error_record.cloned();
+            let fs_error_record = fs_error_record.clone();
+            let completion_pages: SmallVec<[CachePage; 1]> =
+                pages.iter().map(|page| page.deref().clone()).collect();
             let complete_fn = Box::new(move |status| {
+                record_writeback_result(local_error_record.as_deref(), &fs_error_record, status);
                 for page in completion_pages.iter() {
-                    complete_write_page(page, status);
+                    page.clear_writing_back();
                 }
             });
-            let result = block_device.write_blocks_async(
+            block_device.write_blocks_async(
                 start_bid,
                 bio_segments,
                 Some(complete_fn),
                 io_batch,
-            );
-            if let Err(err) = result {
-                for page in pages.iter() {
-                    let locked_page = page.lock_guard();
-                    locked_page.set_dirty();
-                    locked_page.clear_writing_back();
-                }
-                return Err(err.into());
+            )?;
+            for page in pages {
+                page.finish_writeback_submission();
             }
             start_bid = start_bid + nr_pages as u64;
             remaining_pages -= nr_pages;
@@ -599,6 +677,20 @@ impl<'a> PageRun<'a> {
 /// so implementations must not allocate, take blocking locks, or hold a lock
 /// that a waiter on the page wait queue may already hold.
 pub(crate) trait BlockAsPageCacheBackend: Sync + Send {
+    /// Returns this data stream's writeback error record, defaulting to `None`.
+    ///
+    /// Follows the contract of [`PageCacheBackend::local_error_record`].
+    fn local_error_record(&self) -> Option<&Arc<ErrorRecord>> {
+        None
+    }
+
+    /// Returns the owning filesystem's aggregate writeback error record.
+    ///
+    /// Follows the contract of [`PageCacheBackend::fs_error_record`].
+    /// Default write methods record failures before waking waiters;
+    /// overrides must preserve this ordering.
+    fn fs_error_record(&self) -> &Arc<ErrorRecord>;
+
     /// Submits read I/O for the page at `idx`.
     ///
     /// `bio_segment` identifies the page memory that must receive the data.
@@ -660,21 +752,27 @@ pub(crate) trait BlockAsPageCacheBackend: Sync + Send {
     /// See also [`PageCacheBackend::write_page_async`].
     fn submit_write_page_run(&self, pages: PageRun<'_>, io_batch: &mut IoBatch) -> Result<()> {
         for (idx, locked_page) in pages.into_indexed() {
-            let rollback_page = locked_page.clone();
-            let (bio_segment, complete_fn) = prepare_write_page(locked_page);
-            let res = self.submit_write_bio(idx, bio_segment, complete_fn, io_batch);
-            if res.is_err() {
-                let locked_page = rollback_page.lock();
-                locked_page.set_dirty();
-                locked_page.clear_writing_back();
-            }
-            res?;
+            let (bio_segment, locked_page, complete_fn) = prepare_write_page(
+                locked_page,
+                self.local_error_record(),
+                self.fs_error_record(),
+            );
+            self.submit_write_bio(idx, bio_segment, complete_fn, io_batch)?;
+            locked_page.finish_writeback_submission();
         }
         Ok(())
     }
 }
 
 impl<T: BlockAsPageCacheBackend> PageCacheBackend for T {
+    fn local_error_record(&self) -> Option<&Arc<ErrorRecord>> {
+        BlockAsPageCacheBackend::local_error_record(self)
+    }
+
+    fn fs_error_record(&self) -> &Arc<ErrorRecord> {
+        BlockAsPageCacheBackend::fs_error_record(self)
+    }
+
     fn read_page_async(
         &self,
         idx: usize,
@@ -695,19 +793,14 @@ impl<T: BlockAsPageCacheBackend> PageCacheBackend for T {
         locked_page: LockedCachePage,
         io_batch: &mut IoBatch,
     ) -> Result<()> {
-        let rollback_page = locked_page.clone();
-
-        let (bio_segment, complete_fn) = prepare_write_page(locked_page);
-        let res = self.submit_write_bio(idx, bio_segment, complete_fn, io_batch);
-        if res.is_err() {
-            // If submission fails, re-dirty the page so the next writeback can
-            // retry the data that never reached the device queue.
-            let locked_page = rollback_page.lock();
-            locked_page.set_dirty();
-            locked_page.clear_writing_back();
-        }
-
-        res
+        let (bio_segment, locked_page, complete_fn) = prepare_write_page(
+            locked_page,
+            PageCacheBackend::local_error_record(self),
+            PageCacheBackend::fs_error_record(self),
+        );
+        self.submit_write_bio(idx, bio_segment, complete_fn, io_batch)?;
+        locked_page.finish_writeback_submission();
+        Ok(())
     }
 
     fn write_pages_async(&self, pages: PageRun<'_>, io_batch: &mut IoBatch) -> Result<()> {
@@ -724,48 +817,57 @@ fn prepare_read_page(locked_page: LockedCachePage) -> (BioSegment, BioCompleteFn
     let complete_fn = Box::new(move |status| {
         if status == BioStatus::Zeros {
             locked_page.fill_zeros(0, PAGE_SIZE).unwrap();
-            locked_page.set_up_to_date();
+            locked_page.set_initialized();
         } else if status == BioStatus::Complete {
-            locked_page.set_up_to_date();
+            locked_page.set_initialized();
         }
         // Dropping `locked_page` releases the page lock.
     });
     (bio_segment, complete_fn)
 }
 
-fn prepare_write_page(locked_page: LockedCachePage) -> (BioSegment, BioCompleteFn) {
-    let (bio_segment, page) = prepare_write_page_segment(locked_page);
-    let complete_fn = Box::new(move |status| complete_write_page(&page, status));
-    (bio_segment, complete_fn)
+fn prepare_write_page(
+    locked_page: LockedCachePage,
+    local_error_record: Option<&Arc<ErrorRecord>>,
+    fs_error_record: &Arc<ErrorRecord>,
+) -> (BioSegment, LockedCachePage, BioCompleteFn) {
+    let (bio_segment, locked_page) = prepare_write_page_segment(locked_page);
+    let page = locked_page.deref().clone();
+    let local_error_record = local_error_record.cloned();
+    let fs_error_record = fs_error_record.clone();
+    let complete_fn = Box::new(move |status| {
+        record_writeback_result(local_error_record.as_deref(), &fs_error_record, status);
+        page.clear_writing_back();
+    });
+    (bio_segment, locked_page, complete_fn)
 }
 
-fn prepare_write_page_segment(locked_page: LockedCachePage) -> (BioSegment, CachePage) {
-    locked_page.wait_until_finish_writing_back();
+fn prepare_write_page_segment(mut locked_page: LockedCachePage) -> (BioSegment, LockedCachePage) {
+    locked_page.start_writeback();
 
     let bio_segment = BioSegment::new_from_segment(
         Segment::from(locked_page.deref().clone()).into(),
         BioDirection::ToDevice,
     );
 
-    locked_page.set_writing_back();
-    locked_page.set_up_to_date();
-
-    let page = locked_page.unlock();
-    (bio_segment, page)
+    (bio_segment, locked_page)
 }
 
-fn complete_write_page(page: &CachePage, status: BioStatus) {
-    page.clear_writing_back();
+fn record_writeback_result(
+    local_error_record: Option<&ErrorRecord>,
+    fs_error_record: &ErrorRecord,
+    status: BioStatus,
+) {
     if status != BioStatus::Complete {
-        // TODO: Record the writeback error (e.g., EIO) in the VMO
-        // (or the corresponding inode) so that a subsequent sync syscall
-        // can detect and report it to userspace.
-        //
-        // Following Linux's design, we intentionally do **not** re-dirty the
-        // page here. Re-dirtying would cause the writeback mechanism to retry
-        // the I/O indefinitely, which could stall the entire system if the
-        // underlying device has a persistent hardware fault. Instead, the page
-        // is left clean and the data is considered lost.
+        let errno = Error::from(status).error();
+        // Record failures before waking waiters, including concurrent flushes.
+        // Reference: <https://elixir.bootlin.com/linux/v6.12/source/fs/buffer.c>.
+        if let Some(local_error_record) = local_error_record {
+            local_error_record.record(errno);
+        }
+        fs_error_record.record(errno);
+
+        // Leave failed pages clean to avoid endless retries on persistent faults.
         ostd::error!("writeback I/O failed with status {status:?}; data may be lost");
     }
 }

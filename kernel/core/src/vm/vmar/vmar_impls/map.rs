@@ -9,7 +9,7 @@ use crate::{
         ramfs::memfd::MemfdInode,
     },
     prelude::*,
-    vm::{page_cache::Vmo, perms::VmPerms, vmar::MapHandle},
+    vm::{page_cache::VmoHandle, perms::VmPerms, vmar::MapHandle},
 };
 
 impl Vmar {
@@ -22,8 +22,7 @@ impl Vmar {
     ///
     /// use crate::{
     ///     context::current_userspace,
-    ///     vm::page_cache::VmoOptions,
-    ///     vm::{perms::VmPerms, vmar::VmarMapOffset, vmo::VmoOptions},
+    ///     vm::{page_cache::VmoOptions, perms::VmPerms, vmar::VmarMapOffset},
     /// };
     ///
     /// let vmo = VmoOptions::new(10 * PAGE_SIZE).alloc().unwrap();
@@ -132,7 +131,7 @@ impl<'a, 'b> VmarMapOptions<'a, 'b> {
         self
     }
 
-    /// Binds a [`Vmo`] to the mapping.
+    /// Binds a [`VmoHandle`] to the mapping.
     ///
     /// If the mapping is a private mapping, its size may not be equal to that
     /// of the [`Vmo`]. For example, it is OK to create a mapping whose size is
@@ -146,15 +145,16 @@ impl<'a, 'b> VmarMapOptions<'a, 'b> {
     ///  2. Mappings are not allowed to overlap by default. As a result,
     ///     oversized mappings can reserve space for future expansions.
     ///
-    /// The [`Vmo`] of a mapping will be implicitly set if [`Self::mappable`] is
+    /// The [`VmoHandle`] of a mapping will be implicitly set if [`Self::mappable`] is
     /// set with a [`MappableObject::Vmo`].
     ///
     /// # Panics
     ///
-    /// This function panics if a [`Vmo`] or [`Mappable`] is already provided.
+    /// This function panics if a [`VmoHandle`] or [`Mappable`] is already provided.
     ///
     /// [`Mappable`]: crate::fs::file::Mappable
-    pub(crate) fn vmo(mut self, vmo: Arc<Vmo>) -> Self {
+    /// [`Vmo`]: crate::vm::page_cache::Vmo
+    pub(crate) fn vmo(mut self, vmo: VmoHandle) -> Self {
         if self.mappable.is_some() {
             panic!("Cannot set `vmo` when `mappable` is already set");
         }
@@ -221,7 +221,7 @@ impl<'a, 'b> VmarMapOptions<'a, 'b> {
     ///
     /// # Panics
     ///
-    /// This function panics if a [`Vmo`], [`Mappable`], or file is already
+    /// This function panics if a [`VmoHandle`], [`Mappable`], or file is already
     /// provided.
     ///
     /// # Errors
@@ -331,7 +331,7 @@ impl<'a, 'b> VmarMapOptions<'a, 'b> {
                 let path = file.as_ref().map(|file| file.path());
 
                 if let Some(path) = path {
-                    debug_assert!(Arc::ptr_eq(&vmo, &path.inode().page_cache().unwrap()));
+                    debug_assert!(vmo == path.inode().page_cache().unwrap());
                 }
 
                 let is_writable_tracked = if let Some(path) = path
@@ -351,10 +351,10 @@ impl<'a, 'b> VmarMapOptions<'a, 'b> {
             }
             Some(MappableObject::Device(mappable)) => {
                 if !map_mode.is_shared() {
-                    return_errno_with_message!(
-                        Errno::EINVAL,
+                    return Err(errno!(
+                        EINVAL,
                         "private device mappings are not yet supported"
-                    );
+                    ));
                 }
 
                 // Note that `MappedMemory::Anonymous` is temporary. This will
@@ -375,7 +375,7 @@ impl<'a, 'b> VmarMapOptions<'a, 'b> {
             perms | may_perms,
         );
 
-        let vmo_for_rmap = vm_mapping.vmo_for_rmap().cloned();
+        let vmo_for_rmap = vm_mapping.vmo_for_rmap().map(VmoHandle::clone_handle);
         let mut rmap = vmo_for_rmap.as_ref().map(|vmo| vmo.rmap().lock());
 
         // Populate device memory if needed before adding to VMAR.
@@ -410,15 +410,15 @@ impl<'a, 'b> VmarMapOptions<'a, 'b> {
         debug_assert!(self.align.is_multiple_of(PAGE_SIZE));
         debug_assert!(self.align.is_power_of_two());
         if !self.align.is_multiple_of(PAGE_SIZE) || !self.align.is_power_of_two() {
-            return_errno_with_message!(Errno::EINVAL, "invalid align");
+            return Err(errno!(EINVAL, "invalid align"));
         }
         debug_assert!(self.size.is_multiple_of(self.align));
         if !self.size.is_multiple_of(self.align) {
-            return_errno_with_message!(Errno::EINVAL, "invalid mapping size");
+            return Err(errno!(EINVAL, "invalid mapping size"));
         }
         debug_assert!(self.vmo_offset.is_multiple_of(self.align));
         if !self.vmo_offset.is_multiple_of(self.align) {
-            return_errno_with_message!(Errno::EINVAL, "invalid VMO offset");
+            return Err(errno!(EINVAL, "invalid VMO offset"));
         }
         match self.offset {
             VmarMapOffset::FixedReplace(offset)
@@ -426,7 +426,7 @@ impl<'a, 'b> VmarMapOptions<'a, 'b> {
             | VmarMapOffset::Hint(offset) => {
                 debug_assert!(offset.is_multiple_of(self.align));
                 if !offset.is_multiple_of(self.align) {
-                    return_errno_with_message!(Errno::EINVAL, "invalid offset");
+                    return Err(errno!(EINVAL, "invalid offset"));
                 }
             }
             #[cfg(target_arch = "x86_64")]
@@ -435,7 +435,7 @@ impl<'a, 'b> VmarMapOptions<'a, 'b> {
             VmarMapOffset::Map32Bit(Some(offset)) => {
                 debug_assert!(offset.is_multiple_of(self.align));
                 if !offset.is_multiple_of(self.align) {
-                    return_errno_with_message!(Errno::EINVAL, "invalid offset");
+                    return Err(errno!(EINVAL, "invalid offset"));
                 }
             }
             VmarMapOffset::Any => (),
@@ -448,7 +448,7 @@ impl<'a, 'b> VmarMapOptions<'a, 'b> {
         if !VmPerms::ALL_MAY_PERMS.contains(self.may_perms)
             || !VmPerms::ALL_PERMS.contains(self.perms)
         {
-            return_errno_with_message!(Errno::EACCES, "invalid perms");
+            return Err(errno!(EACCES, "invalid perms"));
         }
 
         let vm_perms = self.perms | self.may_perms;

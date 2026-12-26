@@ -451,6 +451,7 @@ fn init_in_first_kthread(path_resolver: &PathResolver) {
     // before interrupts are enabled, in case any IRQ handler uses the work queue as a
     // bottom half.
     thread::init_in_first_kthread();
+    crate::vm::init_in_first_kthread();
     crate::fs::init_in_first_kthread(path_resolver);
 
     #[cfg(not(baseline_asterinas))]

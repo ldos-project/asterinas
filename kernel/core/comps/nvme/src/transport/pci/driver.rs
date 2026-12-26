@@ -61,8 +61,22 @@ impl PciDriver for NvmePciDriver {
             return Err((BusProbeError::DeviceNotMatch, device));
         }
 
+<<<<<<< HEAD
         let device_id = *device.device_id();
         let transport = NvmePciTransport::new(device)?;
+||||||| 419483529
+    fn on_probe(&self, device: &Arc<PciDevice>) -> Result<()> {
+        let transport = NvmePciTransport::new(device.clone()).map_err(|_| Error::ProbeFailed)?;
+        super::push_device_transport(transport);
+        Ok(())
+    }
+=======
+    fn on_probe(&self, device: &Arc<PciDevice>) -> Result<()> {
+        let transport = NvmePciTransport::new(device.clone())?;
+        super::push_device_transport(transport);
+        Ok(())
+    }
+>>>>>>> 2912c53908ad0e910fa7659f3b4ba1cc6b1a2d0e
 
         self.devices.lock().push(transport);
 

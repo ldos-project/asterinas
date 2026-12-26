@@ -38,7 +38,7 @@ use crate::{
         },
     },
     prelude::*,
-    vm::page_cache::{BlockAsPageCacheBackend, PageCache},
+    vm::page_cache::{BlockAsPageCacheBackend, ErrorRecord, PageCache},
 };
 
 #[derive(Debug)]
@@ -60,6 +60,8 @@ pub(crate) struct ExfatFs {
     /// Cache for fat table
     fat_cache: RwLock<LruCache<ClusterID, ClusterID>>,
     meta_cache: PageCache,
+    /// Writeback errors shared by the metadata cache and all inode caches.
+    fs_error_record: Arc<ErrorRecord>,
 
     /// A global lock, We need to hold the mutex before accessing bitmap or inode, otherwise there will be deadlocks.
     ///
@@ -81,6 +83,7 @@ impl ExfatFs {
         // Load the super_block
         let super_block = Self::read_super_block(block_device.as_ref())?;
         let fs_size = super_block.num_clusters as usize * super_block.cluster_size as usize;
+        let fs_error_record = Arc::new(ErrorRecord::default());
         let exfat_fs = Arc::new_cyclic(|weak_self| ExfatFs {
             block_device,
             super_block,
@@ -93,6 +96,7 @@ impl ExfatFs {
                 NonZeroUsize::new(FAT_LRU_CACHE_SIZE).unwrap(),
             )),
             meta_cache: PageCache::new_with_backend(fs_size, weak_self.clone() as _).unwrap(),
+            fs_error_record,
             mutex: Mutex::new(()),
             fs_event_subscriber_stats: FsEventSubscriberStats::new(),
         });
@@ -185,7 +189,7 @@ impl ExfatFs {
         let sector_size = sb.sector_size;
 
         if !self.is_valid_cluster(cluster) {
-            return_errno_with_message!(Errno::EIO, "invalid access to FAT")
+            return Err(errno!(EIO, "invalid access to FAT"));
         }
 
         let position =
@@ -243,11 +247,11 @@ impl ExfatFs {
         let boot_sector = block_device.read_val::<ExfatBootSector>(0)?;
         /* Check the validity of BOOT */
         if boot_sector.signature != BOOT_SIGNATURE {
-            return_errno_with_message!(Errno::EINVAL, "invalid boot record signature");
+            return Err(errno!(EINVAL, "invalid boot record signature"));
         }
 
         if !boot_sector.fs_name.eq(STR_EXFAT.as_bytes()) {
-            return_errno_with_message!(Errno::EINVAL, "invalid fs name");
+            return Err(errno!(EINVAL, "invalid fs name"));
         }
 
         /*
@@ -255,25 +259,25 @@ impl ExfatFs {
          * from FAT volume.
          */
         if boot_sector.must_be_zero.iter().any(|&x| x != 0) {
-            return_errno_with_message!(
-                Errno::EINVAL,
+            return Err(errno!(
+                EINVAL,
                 "must_be_zero field must be filled with zero"
-            );
+            ));
         }
 
         if boot_sector.num_fats != 1 && boot_sector.num_fats != 2 {
-            return_errno_with_message!(Errno::EINVAL, "bogus number of FAT structure");
+            return Err(errno!(EINVAL, "bogus number of FAT structure"));
         }
 
         // sect_size_bits could be at least 9 and at most 12.
         if boot_sector.sector_size_bits < EXFAT_MIN_SECT_SIZE_BITS
             || boot_sector.sector_size_bits > EXFAT_MAX_SECT_SIZE_BITS
         {
-            return_errno_with_message!(Errno::EINVAL, "bogus sector size bits");
+            return Err(errno!(EINVAL, "bogus sector size bits"));
         }
 
         if boot_sector.sector_per_cluster_bits + boot_sector.sector_size_bits > 25 {
-            return_errno_with_message!(Errno::EINVAL, "bogus sector size bits per cluster");
+            return Err(errno!(EINVAL, "bogus sector size bits per cluster"));
         }
 
         let super_block = ExfatSuperBlock::try_from(boot_sector)?;
@@ -282,14 +286,14 @@ impl ExfatFs {
         if ((super_block.num_fat_sectors as u64) << boot_sector.sector_size_bits)
             < (super_block.num_clusters as u64) * 4
         {
-            return_errno_with_message!(Errno::EINVAL, "bogus fat length");
+            return Err(errno!(EINVAL, "bogus fat length"));
         }
 
         if super_block.data_start_sector
             < super_block.fat1_start_sector
                 + (super_block.num_fat_sectors as u64 * boot_sector.num_fats as u64)
         {
-            return_errno_with_message!(Errno::EINVAL, "bogus data start vector");
+            return Err(errno!(EINVAL, "bogus data start vector"));
         }
 
         if (super_block.vol_flags & VOLUME_DIRTY as u32) != 0 {
@@ -312,6 +316,10 @@ impl ExfatFs {
 
     pub(super) fn block_device(&self) -> &dyn BlockDevice {
         self.block_device.as_ref()
+    }
+
+    pub(super) fn fs_error_record(&self) -> &Arc<ErrorRecord> {
+        &self.fs_error_record
     }
 
     pub(super) fn container_device_id(&self) -> DeviceId {
@@ -378,6 +386,10 @@ impl ExfatFs {
 }
 
 impl BlockAsPageCacheBackend for ExfatFs {
+    fn fs_error_record(&self) -> &Arc<ErrorRecord> {
+        self.fs_error_record()
+    }
+
     fn submit_read_bio(
         &self,
         idx: usize,
@@ -386,7 +398,7 @@ impl BlockAsPageCacheBackend for ExfatFs {
         io_batch: &mut IoBatch,
     ) -> Result<()> {
         if self.fs_size() < idx * PAGE_SIZE {
-            return_errno_with_message!(Errno::EINVAL, "invalid read size");
+            return Err(errno!(EINVAL, "invalid read size"));
         }
         self.block_device.read_blocks_async(
             BlockId::new(idx as u64),
@@ -405,7 +417,7 @@ impl BlockAsPageCacheBackend for ExfatFs {
         io_batch: &mut IoBatch,
     ) -> Result<()> {
         if self.fs_size() < idx * PAGE_SIZE {
-            return_errno_with_message!(Errno::EINVAL, "invalid write size");
+            return Err(errno!(EINVAL, "invalid write size"));
         }
         self.block_device.write_blocks_async(
             BlockId::new(idx as u64),

@@ -6,7 +6,6 @@ use core::fmt::Debug;
 use aster_pci::{cfg_space::BarAccess, common_device::PciCommonDevice};
 use aster_util::safe_ptr::SafePtr;
 use ostd::{
-    bus::BusProbeError,
     info,
     io::IoMem,
     irq::IrqCallbackFunction,
@@ -75,7 +74,13 @@ impl VirtioPciLegacyTransport {
     #[expect(clippy::result_large_err)]
     pub(super) fn new(
         mut common_device: PciCommonDevice,
+<<<<<<< HEAD
     ) -> Result<Self, (BusProbeError, PciCommonDevice)> {
+||||||| 419483529
+    ) -> Result<Self, BusProbeError> {
+=======
+    ) -> Result<Self, aster_device::common::Error> {
+>>>>>>> 2912c53908ad0e910fa7659f3b4ba1cc6b1a2d0e
         let device_type = match common_device.device_id().device_id {
             0x1000 => VirtioDeviceType::Network,
             0x1001 => VirtioDeviceType::Block,
@@ -89,7 +94,13 @@ impl VirtioPciLegacyTransport {
                     "Unrecognized virtio-pci device ID: {:x?}",
                     common_device.device_id().device_id
                 );
+<<<<<<< HEAD
                 return Err((BusProbeError::ConfigurationSpaceError, common_device));
+||||||| 419483529
+                return Err(BusProbeError::ConfigurationSpaceError);
+=======
+                return Err(aster_device::common::Error::ProbeFailed);
+>>>>>>> 2912c53908ad0e910fa7659f3b4ba1cc6b1a2d0e
             }
         };
         info!("Found device: {:?}", device_type);
@@ -115,7 +126,13 @@ impl VirtioPciLegacyTransport {
 
         // TODO: Support interrupt without MSI-X.
         let Ok(Some(msix)) = common_device.acquire_msix_capability() else {
+<<<<<<< HEAD
             return Err((BusProbeError::ConfigurationSpaceError, common_device));
+||||||| 419483529
+            return Err(BusProbeError::ConfigurationSpaceError);
+=======
+            return Err(aster_device::common::Error::ResourceUnavailable);
+>>>>>>> 2912c53908ad0e910fa7659f3b4ba1cc6b1a2d0e
         };
         let msix_manager = VirtioMsixManager::new(msix);
 

@@ -10,7 +10,6 @@ use aster_pci::{
     common_device::PciCommonDevice,
 };
 use ostd::{
-    bus::BusProbeError,
     error, info,
     sync::{LocalIrqDisabled, SpinLock, SpinLockGuard},
 };
@@ -47,15 +46,33 @@ impl NvmePciTransport {
     #[expect(clippy::result_large_err)]
     pub(super) fn new(
         mut common_device: PciCommonDevice,
+<<<<<<< HEAD
     ) -> Result<Self, (BusProbeError, PciCommonDevice)> {
+||||||| 419483529
+    ) -> Result<Self, BusProbeError> {
+=======
+    ) -> Result<Self, aster_device::common::Error> {
+>>>>>>> 2912c53908ad0e910fa7659f3b4ba1cc6b1a2d0e
         let Some(config_bar) = Self::check_and_acquire_bar0(&mut common_device) else {
             error!("BAR0 is unusable: missing, not MMIO, map failed, or too small");
+<<<<<<< HEAD
             return Err((BusProbeError::ConfigurationSpaceError, common_device));
+||||||| 419483529
+            return Err(BusProbeError::ConfigurationSpaceError);
+=======
+            return Err(aster_device::common::Error::InvalidValue);
+>>>>>>> 2912c53908ad0e910fa7659f3b4ba1cc6b1a2d0e
         };
 
         let Some(msix_manager) = Self::init_msix(&mut common_device) else {
             error!("MSI-X capability missing or MSI-X setup failed");
+<<<<<<< HEAD
             return Err((BusProbeError::ConfigurationSpaceError, common_device));
+||||||| 419483529
+            return Err(BusProbeError::ConfigurationSpaceError);
+=======
+            return Err(aster_device::common::Error::ResourceUnavailable);
+>>>>>>> 2912c53908ad0e910fa7659f3b4ba1cc6b1a2d0e
         };
 
         Ok(Self {

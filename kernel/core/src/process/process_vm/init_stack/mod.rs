@@ -22,7 +22,7 @@ use crate::{
     prelude::*,
     util::random::getrandom,
     vm::{
-        page_cache::{Vmo, VmoOptions},
+        page_cache::{VmoHandle, VmoOptions},
         perms::VmPerms,
         vmar::{VMAR_CAP_ADDR, Vmar, VmarMapOffset},
     },
@@ -190,7 +190,7 @@ impl InitStack {
             debug_assert!(map_addr.is_multiple_of(PAGE_SIZE));
             vmar.new_map(self.max_size, perms)
                 .offset(VmarMapOffset::FixedNoReplace(map_addr))
-                .vmo(vmo.clone())
+                .vmo(vmo.clone_handle())
         };
         vmar_map_options.build()?;
 
@@ -241,7 +241,7 @@ impl InitStack {
 /// A writer to initialize the content of an `InitStack`.
 struct InitStackWriter<'a> {
     pos: &'a AtomicUsize,
-    vmo: Arc<Vmo>,
+    vmo: VmoHandle,
     argv: Vec<CString>,
     envp: Vec<CString>,
     auxvec: AuxVec,
@@ -407,7 +407,7 @@ impl InitStackWriter<'_> {
             self.pos.store(new_pos, Ordering::Relaxed);
             return Ok(new_pos);
         }
-        return_errno_with_message!(Errno::E2BIG, "the init stack overflows");
+        Err(errno!(E2BIG, "the init stack overflows"))
     }
 
     fn pos(&self) -> Vaddr {

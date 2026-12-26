@@ -13,7 +13,7 @@ use crate::{
         trap::{RawUserContext, TrapFrame},
     },
     cpu::PrivilegeLevel,
-    irq::call_irq_callback_functions,
+    irq::{DisabledLocalIrqGuard, call_irq_callback_functions},
     user::{ReturnReason, UserContextApi, UserContextApiInternal, UserModeHooks},
 };
 
@@ -236,47 +236,47 @@ impl UserContext {
 }
 
 impl UserContextApiInternal for UserContext {
-    fn execute<T: UserModeHooks>(&mut self, hooks: &T) -> ReturnReason {
-        loop {
-            crate::task::scheduler::might_preempt();
+    fn run(&mut self, irq_guard: &DisabledLocalIrqGuard) {
+        self.user_context.run(irq_guard);
+    }
 
-            let irq_guard = crate::irq::disable_local();
-            hooks.pre_user_run(&irq_guard);
-            self.user_context.run(&irq_guard);
-
-            let trap = CpuTrap::new(self.user_context.trap_num);
-            match trap {
-                Some(CpuTrap::Exception(CpuException::SvcInstruction)) => {
-                    drop(irq_guard);
-                    break ReturnReason::UserSyscall;
-                }
-                Some(CpuTrap::Exception(exception)) => {
-                    drop(irq_guard);
-                    self.exception = Some(exception);
-                    break ReturnReason::UserException;
-                }
-                Some(CpuTrap::Interrupt) => {
-                    let irq_chip = IRQ_CHIP.get().unwrap();
-                    while let Some(hw_irq_line) = irq_chip.claim_interrupt() {
-                        call_irq_callback_functions(
-                            &self.as_trap_frame(),
-                            &hw_irq_line,
-                            PrivilegeLevel::User,
-                        );
-                    }
-                    drop(irq_guard);
-                }
-                _ => panic!(
-                    "Cannot handle user CPU exception: {:?}; trapframe: {:#?}",
-                    trap,
-                    self.as_trap_frame()
-                ),
+    fn handle_trap<H: UserModeHooks>(
+        &mut self,
+        hooks: &H,
+        irq_guard: DisabledLocalIrqGuard,
+    ) -> Option<ReturnReason> {
+        let trap = CpuTrap::new(self.user_context.trap_num);
+        match trap {
+            Some(CpuTrap::Exception(CpuException::SvcInstruction)) => {
+                drop(irq_guard);
+                return Some(ReturnReason::UserSyscall);
             }
-
-            if hooks.has_kernel_event() {
-                break ReturnReason::KernelEvent;
+            Some(CpuTrap::Exception(exception)) => {
+                drop(irq_guard);
+                self.exception = Some(exception);
+                return Some(ReturnReason::UserException);
             }
+            Some(CpuTrap::Interrupt) => {
+                let irq_chip = IRQ_CHIP.get().unwrap();
+                while let Some(hw_irq_line) = irq_chip.claim_interrupt() {
+                    call_irq_callback_functions(
+                        &self.as_trap_frame(),
+                        &hw_irq_line,
+                        PrivilegeLevel::User,
+                    );
+                }
+                drop(irq_guard);
+            }
+            _ => panic!(
+                "Cannot handle user CPU exception: {:?}; trapframe: {:#?}",
+                trap,
+                self.as_trap_frame()
+            ),
         }
+
+        hooks
+            .has_kernel_event()
+            .then_some(ReturnReason::KernelEvent)
     }
 
     fn as_trap_frame(&self) -> TrapFrame {
@@ -364,7 +364,7 @@ cpu_context_impl_getter_setter!(
     [x30, set_x30]
 );
 
-/// The FPU context of user task.
+/// The FPU context of a user task.
 #[derive(Clone, Debug)]
 pub struct FpuContext {
     fpsimd: Box<FpSimdContext>,
@@ -389,15 +389,12 @@ impl FpuContext {
 
     /// Saves CPU's current FPU context to this instance.
     pub fn save(&mut self) {
-        // SAFETY: It is safe to save FPU registers.
-        unsafe { save_fpsimd_context(self.fpsimd.as_mut()) };
+        save_fpsimd_context(self.fpsimd.as_mut());
     }
 
     /// Loads CPU's FPU context from this instance.
     pub fn load(&self) {
-        // SAFETY: It is safe to load FPU registers, as the FPU state does not affect the kernel's
-        // memory safety.
-        unsafe { load_fpsimd_context(self.fpsimd.as_ref()) };
+        load_fpsimd_context(self.fpsimd.as_ref());
     }
 
     /// Returns the FPU context as a byte slice.
@@ -433,7 +430,15 @@ struct FpSimdContext {
 
 core::arch::global_asm!(include_str!("fpu.S"));
 
+// SAFETY:
+// 1. The assembly routines correctly save and load the FPU registers.
+// 2. The FPU registers do not affect the kernel's memory safety.
+// 3. FPU instructions are always enabled during kernel boot, so these functions do not require
+//    additional safety requirements.
 unsafe extern "C" {
-    unsafe fn save_fpsimd_context(ctx: *mut FpSimdContext);
-    unsafe fn load_fpsimd_context(ctx: *const FpSimdContext);
+    /// Saves the current floating-point and SIMD registers.
+    safe fn save_fpsimd_context(ctx: &mut FpSimdContext);
+
+    /// Restores the floating-point and SIMD registers.
+    safe fn load_fpsimd_context(ctx: &FpSimdContext);
 }

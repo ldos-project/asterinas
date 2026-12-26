@@ -3,101 +3,192 @@
 use core::{
     borrow::Borrow,
     ops::Deref,
-    sync::atomic::{AtomicBool, AtomicU8, Ordering},
+    sync::atomic::{AtomicBool, AtomicU32, Ordering},
 };
 
 use atomic_integer_wrapper::define_atomic_version_of_integer_like_type;
 use ostd::{
     impl_untyped_frame_meta_for,
-    mm::{Frame, FrameAllocOptions, HasPaddr},
+    mm::{Frame, HasPaddr, frame::linked_list::Link},
     sync::WaitQueue,
 };
 
+use super::Vmo;
 use crate::prelude::*;
 
-/// The state of a page in the page cache.
-#[repr(u8)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq, TryFromInt)]
-pub(crate) enum PageState {
-    /// `Uninit` indicates a new allocated page which content has not been initialized.
-    /// The page is available to write, not available to read or map.
-    Uninit = 0,
-    /// `UpToDate` indicates a page which content is consistent with corresponding disk content.
-    /// The page is available to read and map, not available to write.
-    UpToDate = 1,
-    /// `Dirty` indicates a page which content has been updated and not written back to underlying disk.
-    /// The page is available to read, write, and map.
-    Dirty = 2,
-    /// `Evicted` indicates an evicted page which content has been initialized.
-    /// The page is available to read, not available to write and map.
-    Evicted = 3,
-}
+bitflags! {
+    /// The state and auxiliary flags of a cached page.
+    ///
+    /// `INITIALIZED`, `DIRTY`, and `EVICTED` encode the page state.
+    /// [`LockedCachePage`] holds the page lock (`LOCKED`) during state transitions.
+    ///
+    /// | State         | `INITIALIZED` | `DIRTY` | `EVICTED` |
+    /// |---------------|---------------|---------|-----------|
+    /// | Uninitialized | Clear         | Clear   | Clear     |
+    /// | Up to date    | Set           | Clear   | Clear     |
+    /// | Dirty         | Set           | Set     | Clear     |
+    /// | Evicted       | Unchanged     | Clear   | Set       |
+    ///
+    /// Eviction is terminal and preserves `INITIALIZED` so existing readers
+    /// can continue to read initialized pages.
+    ///
+    /// `LOCKED`, `REFERENCED`, and `CANCELLED` can be set in any state.
+    /// `WRITEBACK` requires `INITIALIZED` and can remain set if the page
+    /// becomes dirty again or is evicted before I/O completes.
+    ///
+    /// [`CachePageExt::state`] returns an atomic snapshot without taking
+    /// the page lock.
+    /// The state can change immediately after the read.
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    pub(crate) struct PageFlags: u32 {
+        /// The contents can be read, including after detachment.
+        ///
+        /// Once set at allocation or under the page lock, it stays set.
+        const INITIALIZED = 1 << 0;
 
-impl From<PageState> for u8 {
-    fn from(value: PageState) -> Self {
-        value as u8
+        /// Modified contents need writeback.
+        ///
+        /// Set and cleared under the page lock to serialize dirty-state changes
+        /// with writeback preparation and discard.
+        const DIRTY       = 1 << 1;
+
+        /// The page is detached or being detached.
+        ///
+        /// Set permanently under the page lock once `DIRTY` is clear.
+        const EVICTED     = 1 << 2;
+
+        /// A mutex bit for exclusive page-state transitions.
+        const LOCKED      = 1 << 3;
+
+        /// The page's contents are in flight to storage.
+        ///
+        /// Set and checked under the page lock to serialize writeback submissions.
+        /// Cleared without the lock to allow waiting while holding the page lock.
+        const WRITEBACK   = 1 << 4;
+
+        /// A relaxed second-chance hint set by cache accesses.
+        ///
+        /// Set and checked without the page lock.
+        const REFERENCED  = 1 << 5;
+
+        /// Reclaim tracking has ended permanently, even while isolated.
+        ///
+        /// Set and checked without the page lock.
+        const CANCELLED   = 1 << 6;
     }
 }
 
-define_atomic_version_of_integer_like_type!(PageState, try_from = true, {
+impl From<PageFlags> for u32 {
+    fn from(flags: PageFlags) -> Self {
+        flags.bits()
+    }
+}
+
+impl From<u32> for PageFlags {
+    fn from(bits: u32) -> Self {
+        Self::from_bits_retain(bits)
+    }
+}
+
+define_atomic_version_of_integer_like_type!(PageFlags, {
     #[derive(Debug)]
-    struct AtomicPageState(AtomicU8);
+    struct AtomicPageFlags(AtomicU32);
 });
 
-impl PageState {
+impl AtomicPageFlags {
+    fn fetch_insert(&self, flags: PageFlags, order: Ordering) -> PageFlags {
+        self.0.fetch_or(flags.bits(), order).into()
+    }
+
+    fn fetch_remove(&self, flags: PageFlags, order: Ordering) -> PageFlags {
+        self.0.fetch_and(!flags.bits(), order).into()
+    }
+}
+
+impl PageFlags {
     /// Checks if the page is uninitialized.
     pub(super) fn is_uninit(self) -> bool {
-        matches!(self, Self::Uninit)
+        !self.contains(Self::INITIALIZED)
     }
 
-    /// Checks if the page is up-to-date.
+    /// Checks if the page is initialized, clean, and not evicted.
     pub(super) fn is_up_to_date(self) -> bool {
-        matches!(self, Self::UpToDate)
+        self.contains(Self::INITIALIZED) && !self.intersects(Self::DIRTY | Self::EVICTED)
     }
 
-    /// Checks if the page is dirty.
+    /// Checks if the page is marked dirty.
     pub(super) fn is_dirty(self) -> bool {
-        matches!(self, Self::Dirty)
+        self.contains(Self::DIRTY)
     }
 
     /// Checks if the page is evicted.
     pub(super) fn is_evicted(self) -> bool {
-        matches!(self, Self::Evicted)
+        self.contains(Self::EVICTED)
     }
 }
 
 /// A page in the page cache.
-pub(crate) type CachePage = Frame<CachePageMeta>;
+pub(crate) type CachePage = Frame<Link<CachePageMeta>>;
 
 /// Metadata for a page in the page cache.
 #[derive(Debug)]
 pub(crate) struct CachePageMeta {
-    /// The current state of the page (uninit, up-to-date, or dirty).
-    state: AtomicPageState,
-    /// This bit acts as a mutex for the corresponding page.
-    ///
-    /// When this bit is set, the holder has the exclusive right to perform critical
-    /// state transitions (e.g., preparing for I/O).
-    lock: AtomicBool,
-    /// This bit indicates that the page's contents are "in-flight" to storage.
-    ///
-    /// This bit works like `PG_writeback` in Linux, it helps the page cache
-    /// avoid holding the page lock for an extended period during writeback to the backend.
-    ///
-    /// This bit is set and normally checked while holding the page lock. It is
-    /// cleared without the page lock only from the BIO completion callback after
-    /// the VMO writeback path has handed off the writeback state.
-    is_writing_back: AtomicBool,
-    // TODO: Add a reverse mapping from the page to VMO for eviction.
+    /// A weak reference to the owning VMO for locating and reclaiming this page.
+    owner: Weak<Vmo>,
+    /// The immutable index of this page in the owning VMO, measured in pages.
+    index: usize,
+    /// The atomic page state, synchronization bits, and reclaim hints.
+    flags: AtomicPageFlags,
+    /// Whether accessing this page should continue readahead.
+    readahead_marker: AtomicBool,
 }
 
-impl Default for CachePageMeta {
-    fn default() -> Self {
+impl CachePageMeta {
+    pub(super) fn new(owner: Weak<Vmo>, index: usize, flags: PageFlags) -> Self {
         Self {
-            state: AtomicPageState::new(PageState::Uninit),
-            lock: AtomicBool::new(false),
-            is_writing_back: AtomicBool::new(false),
+            owner,
+            index,
+            flags: AtomicPageFlags::new(flags),
+            readahead_marker: AtomicBool::new(false),
         }
+    }
+
+    /// Returns the weak owner without extending the lifetime of its contents.
+    pub(super) fn owner(&self) -> &Weak<Vmo> {
+        &self.owner
+    }
+
+    /// Returns the immutable page index within the owner.
+    pub(super) fn index(&self) -> usize {
+        self.index
+    }
+
+    /// Records a cache access without taking the reclaim queue lock.
+    pub(super) fn mark_referenced(&self) {
+        self.flags
+            .fetch_insert(PageFlags::REFERENCED, Ordering::Relaxed);
+    }
+
+    /// Consumes the second-chance hint for an eligible, unmapped page.
+    pub(super) fn take_referenced(&self) -> bool {
+        self.flags
+            .fetch_remove(PageFlags::REFERENCED, Ordering::Relaxed)
+            .contains(PageFlags::REFERENCED)
+    }
+
+    /// Ends reclaim tracking, including while the page is isolated by a scanner.
+    ///
+    /// The reclaim queue lock must serialize this with publication and return.
+    pub(super) fn cancel_reclaim(&self) {
+        self.flags
+            .fetch_insert(PageFlags::CANCELLED, Ordering::Relaxed);
+    }
+
+    /// Checks whether reclaim tracking has ended.
+    pub(super) fn is_cancelled(&self) -> bool {
+        self.flags
+            .load(Ordering::Relaxed)
+            .contains(PageFlags::CANCELLED)
     }
 }
 
@@ -115,7 +206,6 @@ pub(crate) trait CachePageExt: Sized {
     fn wait_queue(&self) -> &'static WaitQueue;
 
     /// Tries to lock the cache page.
-    #[expect(dead_code)]
     fn try_lock(self) -> Option<LockedCachePage>;
 
     /// Tries to lock the cache page by reference.
@@ -133,48 +223,44 @@ pub(crate) trait CachePageExt: Sized {
     /// with interrupts disabled.
     fn lock_guard(&self) -> LockedCachePageGuard<'_>;
 
-    /// Ensures the page is initialized, calling `init_fn` if necessary.
+    /// Initializes the page if needed, or returns `false` if detached before initialization.
     ///
     /// This method may block while waiting for another initializer. It must not
     /// be called while holding a spinlock or with interrupts disabled.
-    fn ensure_init(&self, init_fn: impl FnOnce(LockedCachePage) -> Result<()>) -> Result<()>;
+    fn ensure_init(&self, init_fn: impl FnOnce(LockedCachePage) -> Result<()>) -> Result<bool>;
 
     /// Clears writeback state for a page whose writeback has completed or was canceled.
     ///
     /// Callers must invoke this method only to finish a writeback operation
-    /// previously started with [`LockedCachePage::set_writing_back`], either
+    /// previously started with [`LockedCachePage::start_writeback`], either
     /// from its completion callback or while handling submission failure.
     fn clear_writing_back(&self) {
         self.metadata()
-            .is_writing_back
-            .store(false, Ordering::Release);
+            .flags
+            .fetch_remove(PageFlags::WRITEBACK, Ordering::Release);
         self.wait_queue().wake_all();
     }
 
-    /// Allocates a new cache page which content and state are uninitialized.
-    fn alloc_uninit() -> Result<CachePage> {
-        let meta = CachePageMeta::default();
-        let page = FrameAllocOptions::new()
-            .zeroed(false)
-            .alloc_frame_with(meta)?;
-        Ok(page)
-    }
-
-    /// Allocates a new zeroed cache page with the up-to-date state.
-    fn alloc_zero() -> Result<CachePage> {
-        let meta = CachePageMeta {
-            state: AtomicPageState::new(PageState::UpToDate),
-            ..Default::default()
-        };
-        let page = FrameAllocOptions::new()
-            .zeroed(true)
-            .alloc_frame_with(meta)?;
-        Ok(page)
-    }
-
     /// Returns the state of the cache page.
-    fn state(&self) -> PageState {
-        self.metadata().state.load(Ordering::Acquire)
+    fn state(&self) -> PageFlags {
+        self.metadata().flags.load(Ordering::Acquire)
+    }
+
+    /// Returns whether an access to this page should continue readahead.
+    fn has_readahead_marker(&self) -> bool {
+        self.metadata().readahead_marker.load(Ordering::Relaxed)
+    }
+
+    /// Consumes the readahead marker unless the page is being written back.
+    ///
+    /// Returns whether a marker was consumed.
+    fn take_readahead_marker(&self) -> bool {
+        if self.state().contains(PageFlags::WRITEBACK) {
+            return false;
+        }
+        self.metadata()
+            .readahead_marker
+            .swap(false, Ordering::Relaxed)
     }
 }
 
@@ -223,19 +309,23 @@ impl CachePageExt for CachePage {
         LockedCachePage::new(self, wait_queue)
     }
 
-    fn ensure_init(&self, init_fn: impl FnOnce(LockedCachePage) -> Result<()>) -> Result<()> {
-        // Fast path: if the page is already initialized, return immediately without waiting.
+    fn ensure_init(&self, init_fn: impl FnOnce(LockedCachePage) -> Result<()>) -> Result<bool> {
+        // An initialized detached page remains valid for existing readers.
         if !self.state().is_uninit() {
-            return Ok(());
+            return Ok(true);
         }
 
         let locked_page = self.lock_guard();
         // Check again after acquiring the lock to avoid duplicate initialization.
         if !locked_page.state().is_uninit() {
-            return Ok(());
+            return Ok(true);
+        }
+        if locked_page.state().is_evicted() {
+            return Ok(false);
         }
 
-        init_fn(locked_page.into_owned())
+        init_fn(locked_page.into_owned())?;
+        Ok(true)
     }
 }
 
@@ -249,6 +339,13 @@ impl CachePageExt for CachePage {
 pub(crate) struct LockedCachePage<PageRef: Borrow<CachePage> = CachePage> {
     page: Option<PageRef>,
     wait_queue: &'static WaitQueue,
+    writeback: Option<WritebackStage>,
+}
+
+#[derive(Clone, Copy)]
+enum WritebackStage {
+    Prepared,
+    Submitting,
 }
 
 /// A borrowed guard for a locked cache page.
@@ -267,6 +364,7 @@ impl<PageRef: Borrow<CachePage>> LockedCachePage<PageRef> {
         Self {
             page: Some(page),
             wait_queue,
+            writeback: None,
         }
     }
 
@@ -274,15 +372,23 @@ impl<PageRef: Borrow<CachePage>> LockedCachePage<PageRef> {
         self.page.as_ref().expect("page already taken").borrow()
     }
 
-    /// Marks the page as up-to-date.
+    /// Marks the page's contents as initialized and readable.
     ///
-    /// This indicates that the page's contents are synchronized with disk
-    /// and can be safely read.
-    pub(crate) fn set_up_to_date(&self) {
-        self.page()
-            .metadata()
-            .state
-            .store(PageState::UpToDate, Ordering::Release);
+    /// The page retains its current dirty state.
+    pub(crate) fn set_initialized(&self) {
+        self.metadata()
+            .flags
+            .fetch_insert(PageFlags::INITIALIZED, Ordering::Release);
+    }
+
+    /// Clears the page's dirty flag.
+    ///
+    /// The caller must ensure modified contents are retained for writeback
+    /// or may be discarded.
+    pub(crate) fn clear_dirty(&self) {
+        self.metadata()
+            .flags
+            .fetch_remove(PageFlags::DIRTY, Ordering::Release);
     }
 
     /// Marks the page as dirty.
@@ -291,26 +397,58 @@ impl<PageRef: Borrow<CachePage>> LockedCachePage<PageRef> {
     /// written back to disk eventually.
     pub(crate) fn set_dirty(&self) {
         self.metadata()
-            .state
-            .store(PageState::Dirty, Ordering::Release);
+            .flags
+            .fetch_insert(PageFlags::INITIALIZED | PageFlags::DIRTY, Ordering::Release);
     }
 
     /// Marks the page as evicted.
     ///
     /// This indicates that the page has been evicted and is no longer
     /// associated with the page cache.
+    /// The page must not be dirty. Callers discarding modified contents must
+    /// clear the dirty flag first.
+    /// Initialization state is preserved, and existing writeback must still
+    /// be waited on.
     pub(super) fn set_evicted(&self) {
+        debug_assert!(!self.state().is_dirty());
         self.metadata()
-            .state
-            .store(PageState::Evicted, Ordering::Release);
+            .flags
+            .fetch_insert(PageFlags::EVICTED, Ordering::Release);
     }
 
-    /// Sets the writing back flag of the page, indicating that the page
-    /// is in-flight to storage.
-    pub(crate) fn set_writing_back(&self) {
+    /// Clears dirty while retaining responsibility for unsubmitted data.
+    ///
+    /// Dropping this guard restores dirty unless submission has been accepted
+    /// with [`Self::finish_writeback_submission`].
+    pub(super) fn prepare_writeback(&mut self) {
+        debug_assert!(self.writeback.is_none());
+        self.writeback = Some(WritebackStage::Prepared);
+        self.clear_dirty();
+    }
+
+    /// Starts a new writeback while retaining the page lock until acceptance.
+    ///
+    /// If submission is rejected, dropping this guard restores dirty and clears
+    /// the new writeback flag. An older writeback is waited on first so that
+    /// rollback cannot clear another operation's flag.
+    pub(crate) fn start_writeback(&mut self) {
+        self.wait_until_finish_writing_back();
+        self.writeback = Some(WritebackStage::Submitting);
         self.metadata()
-            .is_writing_back
-            .store(true, Ordering::Release);
+            .flags
+            .update(Ordering::Release, Ordering::Relaxed, |flags| {
+                (flags | PageFlags::WRITEBACK) - PageFlags::DIRTY
+            });
+    }
+
+    /// Restores the pending writeback responsibility before releasing the lock.
+    fn rollback_writeback(&self) {
+        if let Some(stage) = self.writeback {
+            self.set_dirty();
+            if matches!(stage, WritebackStage::Submitting) {
+                self.clear_writing_back();
+            }
+        }
     }
 
     /// Waits until the page finishes writing back to storage.
@@ -323,7 +461,14 @@ impl<PageRef: Borrow<CachePage>> LockedCachePage<PageRef> {
 
     /// Checks if the page is currently being written back to storage.
     pub(super) fn is_writing_back(&self) -> bool {
-        self.metadata().is_writing_back.load(Ordering::Acquire)
+        self.state().contains(PageFlags::WRITEBACK)
+    }
+
+    /// Marks this page to trigger the next readahead window.
+    pub(super) fn set_readahead_marker(&self) {
+        self.metadata()
+            .readahead_marker
+            .store(true, Ordering::Relaxed);
     }
 }
 
@@ -335,12 +480,24 @@ impl LockedCachePage<CachePage> {
         page
     }
 
+    /// Transfers writeback responsibility to an accepted request and unlocks.
+    ///
+    /// The request's completion callback now owns clearing the writeback flag.
+    pub(crate) fn finish_writeback_submission(mut self) {
+        debug_assert!(matches!(self.writeback, Some(WritebackStage::Submitting)));
+        self.writeback = None;
+        // `Drop` releases the page lock after the callback takes responsibility
+        // for clearing the writeback flag.
+    }
+
     /// Transfers ownership of the locked page to a new guard.
     ///
     /// This method leaves this guard inert so it will not unlock the page when dropped.
     pub(super) fn detach(&mut self) -> LockedCachePage {
         let page = self.page.take().expect("page already detached");
-        LockedCachePage::new(page, self.wait_queue)
+        let mut guard = LockedCachePage::new(page, self.wait_queue);
+        guard.writeback = self.writeback.take();
+        guard
     }
 }
 
@@ -348,7 +505,9 @@ impl LockedCachePage<&CachePage> {
     /// Converts a borrowed locked page into an owned locked page.
     pub(super) fn into_owned(mut self) -> LockedCachePage {
         let page = self.page.take().expect("page already taken").clone();
-        LockedCachePage::new(page, self.wait_queue)
+        let mut guard = LockedCachePage::new(page, self.wait_queue);
+        guard.writeback = self.writeback.take();
+        guard
     }
 }
 
@@ -363,32 +522,30 @@ impl<PageRef: Borrow<CachePage>> Deref for LockedCachePage<PageRef> {
 impl<PageRef: Borrow<CachePage>> Drop for LockedCachePage<PageRef> {
     fn drop(&mut self) {
         if let Some(page) = &self.page {
+            self.rollback_writeback();
             unlock_page(page.borrow(), self.wait_queue);
         }
     }
 }
 
 fn unlock_page(page: &CachePage, wait_queue: &'static WaitQueue) {
-    page.metadata().lock.store(false, Ordering::Release);
+    page.metadata()
+        .flags
+        .fetch_remove(PageFlags::LOCKED, Ordering::Release);
     wait_queue.wake_all();
 }
 
 fn try_lock_page(page: &CachePage) -> Option<&'static WaitQueue> {
     let wait_queue = page.wait_queue();
-    page.metadata()
-        .lock
-        .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
-        .is_ok()
-        .then_some(wait_queue)
+    let old_flags = page
+        .metadata()
+        .flags
+        .fetch_insert(PageFlags::LOCKED, Ordering::Acquire);
+    (!old_flags.contains(PageFlags::LOCKED)).then_some(wait_queue)
 }
 
 fn lock_page(page: &CachePage) -> &'static WaitQueue {
     let wait_queue = page.wait_queue();
-    wait_queue.wait_until(|| {
-        page.metadata()
-            .lock
-            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
-            .ok()
-    });
+    wait_queue.wait_until(|| try_lock_page(page));
     wait_queue
 }
