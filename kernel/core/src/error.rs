@@ -441,7 +441,6 @@ impl Error {
     }
 }
 
-<<<<<<< HEAD
 #[cfg(not(baseline_asterinas))]
 impl From<OQueueError> for Error {
     #[track_caller]
@@ -461,8 +460,6 @@ impl From<OQueueError> for Error {
     }
 }
 
-||||||| 419483529
-=======
 /// Constructs a kernel error at the call site from an `Errno` variant name.
 ///
 /// The optional message documents the error in the source; it is neither
@@ -474,7 +471,6 @@ macro_rules! errno {
     };
 }
 
->>>>>>> 2912c53908ad0e910fa7659f3b4ba1cc6b1a2d0e
 impl From<Errno> for Error {
     #[track_caller]
     fn from(errno: Errno) -> Self {

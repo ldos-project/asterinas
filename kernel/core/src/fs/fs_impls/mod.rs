@@ -9,15 +9,9 @@ pub(crate) mod configfs;
 pub(crate) mod devpts;
 pub mod devtmpfs;
 pub(crate) mod exfat;
-<<<<<<< HEAD
-pub(crate) mod ext2;
+pub(crate) mod ext4;
 #[cfg(not(baseline_asterinas))]
 pub(crate) mod oqfs;
-||||||| 419483529
-pub(crate) mod ext2;
-=======
-pub(crate) mod ext4;
->>>>>>> 2912c53908ad0e910fa7659f3b4ba1cc6b1a2d0e
 pub(crate) mod overlayfs;
 pub(crate) mod procfs;
 pub(crate) mod pseudofs;

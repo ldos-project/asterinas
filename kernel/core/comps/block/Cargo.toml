@@ -7,12 +7,8 @@ edition.workspace = true
 
 [dependencies]
 align_ext.workspace = true
-<<<<<<< HEAD
 aster-time.workspace = true
-||||||| 419483529
-=======
 aster-softirq.workspace = true
->>>>>>> 2912c53908ad0e910fa7659f3b4ba1cc6b1a2d0e
 aster-util.workspace = true
 dma-pool.workspace = true
 component.workspace = true

@@ -86,31 +86,15 @@ mod private {
 #[trace_methods]
 pub(crate) trait Socket: private::SocketPrivate + Send + Sync {
     /// Assigns the specified address to the socket.
-<<<<<<< HEAD
     #[trace]
     fn bind(&self, #[trace(only = call)] _socket_addr: SocketAddr) -> Result<()> {
-        return_errno_with_message!(Errno::EOPNOTSUPP, "bind() is not supported");
-||||||| 419483529
-    fn bind(&self, _socket_addr: SocketAddr) -> Result<()> {
-        return_errno_with_message!(Errno::EOPNOTSUPP, "bind() is not supported");
-=======
-    fn bind(&self, _socket_addr: SocketAddr) -> Result<()> {
         Err(errno!(EOPNOTSUPP, "bind() is not supported"))
->>>>>>> 2912c53908ad0e910fa7659f3b4ba1cc6b1a2d0e
     }
 
     /// Builds a connection for the given address
-<<<<<<< HEAD
     #[trace]
     fn connect(&self, #[trace(only = call)] _socket_addr: SocketAddr) -> Result<()> {
-        return_errno_with_message!(Errno::EOPNOTSUPP, "connect() is not supported");
-||||||| 419483529
-    fn connect(&self, _socket_addr: SocketAddr) -> Result<()> {
-        return_errno_with_message!(Errno::EOPNOTSUPP, "connect() is not supported");
-=======
-    fn connect(&self, _socket_addr: SocketAddr) -> Result<()> {
         Err(errno!(EOPNOTSUPP, "connect() is not supported"))
->>>>>>> 2912c53908ad0e910fa7659f3b4ba1cc6b1a2d0e
     }
 
     /// Listens for connections on the socket.
@@ -150,17 +134,9 @@ pub(crate) trait Socket: private::SocketPrivate + Send + Sync {
     }
 
     /// Sets options on the socket.
-<<<<<<< HEAD
     #[trace]
     fn set_option(&self, #[projection(opaque)] _option: &dyn SocketOption) -> Result<()> {
-        return_errno_with_message!(Errno::EOPNOTSUPP, "setsockopt() is not supported");
-||||||| 419483529
-    fn set_option(&self, _option: &dyn SocketOption) -> Result<()> {
-        return_errno_with_message!(Errno::EOPNOTSUPP, "setsockopt() is not supported");
-=======
-    fn set_option(&self, _option: &dyn SocketOption) -> Result<()> {
         Err(errno!(EOPNOTSUPP, "setsockopt() is not supported"))
->>>>>>> 2912c53908ad0e910fa7659f3b4ba1cc6b1a2d0e
     }
 
     /// Sends a message on the socket.

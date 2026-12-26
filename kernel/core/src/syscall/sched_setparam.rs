@@ -17,29 +17,17 @@ pub(super) fn sys_sched_setparam(tid: Tid, addr: Vaddr, ctx: &Context) -> Result
     let update = |policy: &mut SchedPolicy| {
         match policy {
             SchedPolicy::RealTime { rt_prio, .. } => {
-<<<<<<< HEAD
                 *rt_prio = u32::try_from(prio)
+<<<<<<< HEAD
                     .map_err(|_| Error::with_message(Errno::EINVAL, "invalid scheduling priority"))
-                    .and_then(static_to_rt)?;
-            }
-            _ if prio != 0 => {
-                return_errno_with_message!(Errno::EINVAL, "invalid scheduling priority")
 ||||||| 419483529
-                *rt_prio = u8::try_from(prio)
-                    .ok()
-                    .and_then(|p| p.try_into().ok())
-                    .ok_or_else(|| {
+                    .map_err(|_| {
                         Error::with_message(Errno::EINVAL, "invalid scheduling priority")
-                    })?;
-            }
-            _ if prio != 0 => {
-                return_errno_with_message!(Errno::EINVAL, "invalid scheduling priority")
+                    })
 =======
-                *rt_prio = u8::try_from(prio)
-                    .ok()
-                    .and_then(|p| p.try_into().ok())
-                    .ok_or_else(|| errno!(EINVAL, "invalid scheduling priority"))?;
+                    .map_err(|_| errno!(EINVAL, "invalid scheduling priority"))
 >>>>>>> 2912c53908ad0e910fa7659f3b4ba1cc6b1a2d0e
+                    .and_then(static_to_rt)?;
             }
             _ if prio != 0 => return Err(errno!(EINVAL, "invalid scheduling priority")),
             _ => {}

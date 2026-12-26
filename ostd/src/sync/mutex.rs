@@ -8,12 +8,8 @@ use core::{
 };
 
 use super::WaitQueue;
-<<<<<<< HEAD
 use crate::stack_info::StackInfo;
-||||||| 419483529
-=======
 use crate::task::atomic_mode;
->>>>>>> 2912c53908ad0e910fa7659f3b4ba1cc6b1a2d0e
 
 /// A mutex with waitqueue.
 pub struct Mutex<T: ?Sized> {
@@ -127,7 +123,6 @@ impl<T: ?Sized> Mutex<T> {
         if cfg!(debug_assertions) {
             atomic_mode::might_sleep_or_in_bootstrap();
         }
-
 >>>>>>> 2912c53908ad0e910fa7659f3b4ba1cc6b1a2d0e
         self.queue.wait_until(|| self.try_lock())
     }

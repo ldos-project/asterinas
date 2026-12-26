@@ -41,22 +41,12 @@ use crate::task::preempt::cpu_local::PREEMPT_OUTER_INC_LOCATION;
 pub fn might_sleep() {
     let preempt_count = super::preempt::cpu_local::get_guard_count();
     let is_local_irq_enabled = crate::arch::irq::is_local_enabled();
-<<<<<<< HEAD
-    if (preempt_count != 0 || !is_local_irq_enabled)
-        && !crate::IN_BOOTSTRAP_CONTEXT.load(Ordering::Relaxed)
-    {
+    if preempt_count != 0 || !is_local_irq_enabled {
         // SAFETY: preempt count > 0 to migration is not possible.
         let location = unsafe { PREEMPT_OUTER_INC_LOCATION.as_mut_ptr().as_mut() }
             .unwrap()
             .take();
         let location = location.map_or("".to_owned(), |l| format!("{}", l));
-||||||| 419483529
-    if (preempt_count != 0 || !is_local_irq_enabled)
-        && !crate::IN_BOOTSTRAP_CONTEXT.load(Ordering::Relaxed)
-    {
-=======
-    if preempt_count != 0 || !is_local_irq_enabled {
->>>>>>> 2912c53908ad0e910fa7659f3b4ba1cc6b1a2d0e
         panic!(
             "This function might break atomic mode: preempt_count = {} (set at {}), is_local_irq_enabled = {}",
             preempt_count, location, is_local_irq_enabled

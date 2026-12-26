@@ -33,13 +33,9 @@ ostd-test.workspace = true
 serde.workspace = true
 snafu.workspace = true
 spin.workspace = true
-<<<<<<< HEAD
 smallvec.workspace = true
 tinyvec = { workspace = true, optional = true }
-||||||| 419483529
-=======
 uart_16550.workspace = true
->>>>>>> 2912c53908ad0e910fa7659f3b4ba1cc6b1a2d0e
 zerocopy.workspace = true
 hashbrown.workspace = true
 
