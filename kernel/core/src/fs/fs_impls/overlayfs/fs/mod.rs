@@ -2,11 +2,13 @@
 
 //! The overlay filesystem object and its VFS-facing superblock surface.
 //!
-//! [`OverlayFs`] is the per-mount overlay filesystem object. Its [`FileSystem`]
+//! [`OverlayFs`] is the overlay filesystem object. Its [`FileSystem`]
 //! impl forwards the superblock surface to the underlying real filesystem.
 //!
 //! The `overlay` registration and the mount requests answered under it live in
 //! [`fs_type`].
+
+#![short_vis_path::add(overlayfs)]
 
 mod fs_type;
 pub(super) mod mount;
@@ -21,7 +23,7 @@ use crate::{
         fs_impls::overlayfs::{
             fs::fs_type::OVERLAY_FS_NAME,
             inode::{IdentityPolicy, InodeCache, WhiteoutCache},
-            layer::LayerStack,
+            layer::{Layer, LayerStack},
             real::{RealObject, RealObjectStack},
         },
         vfs::{
@@ -30,6 +32,7 @@ use crate::{
         },
     },
     prelude::*,
+    vm::page_cache::ErrorRecord,
 };
 
 /// Holds one mount's overlay state: what construction settled and what every VFS entry reads.
@@ -40,6 +43,8 @@ pub(super) struct OverlayFs {
     upper_workdir_inuse: Option<UpperWorkdirInuse>,
     whiteout_cache: WhiteoutCache,
     inodes: InodeCache,
+    /// Serializes the moves that cross parents or compose or rewrite redirect records.
+    rename_lock: Mutex<()>,
     fs_event_stats: FsEventSubscriberStats,
     self_weak: Weak<OverlayFs>,
 }
@@ -71,6 +76,17 @@ impl OverlayFs {
     pub(super) fn whiteout_cache(&self) -> &WhiteoutCache {
         &self.whiteout_cache
     }
+
+    /// Returns the mount's lower layers in merge order, topmost first.
+    pub(in overlayfs) fn lower_layers(&self) -> &[Layer] {
+        self.layer_stack.lower_layers()
+    }
+
+    /// Takes the lock that serializes the moves that cross parents or compose or rewrite redirect
+    /// records.
+    pub(in overlayfs) fn lock_renames(&self) -> MutexGuard<'_, ()> {
+        self.rename_lock.lock()
+    }
 }
 
 impl FileSystem for OverlayFs {
@@ -84,6 +100,11 @@ impl FileSystem for OverlayFs {
             Some(upper) => upper.fs().sync(),
             None => Ok(()),
         }
+    }
+
+    fn error_record(&self) -> Option<&ErrorRecord> {
+        // Like synchronization, error reporting covers the entire upper filesystem.
+        self.layer_stack.upper_layer().ok()?.fs().error_record()
     }
 
     fn root_inode(&self) -> Arc<dyn Inode> {
@@ -140,12 +161,16 @@ impl FileSystem for OverlayFs {
     fn set_fs_flags(&self, flags: FsFlags, _data: Option<&str>, _ctx: &Context) -> Result<()> {
         let current_flags = self.flags();
         if current_flags.contains(FsFlags::RDONLY) && !flags.contains(FsFlags::RDONLY) {
-            return_errno!(Errno::EROFS);
+            return Err(errno!(EROFS));
         }
         if flags != current_flags {
-            return_errno_with_message!(Errno::EINVAL, "unsupported overlayfs remount delta");
+            return Err(errno!(EINVAL, "unsupported overlayfs remount delta"));
         }
         Ok(())
+    }
+
+    fn options(&self) -> Option<String> {
+        Some(self.policy.render_fs_options(self.identity.mode()))
     }
 
     fn fs_event_subscriber_stats(&self) -> &FsEventSubscriberStats {

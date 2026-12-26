@@ -249,6 +249,11 @@ impl Drop for RestoreSigMaskGuard<'_> {
 fn dequeue_pending_signal(ctx: &Context) -> Option<(DequeuedSignal, SigAction)> {
     let posix_thread = ctx.posix_thread;
 
+    // Fast path: no pending signals at either the thread or process level.
+    if ctx.posix_thread.sig_queues().is_empty() && ctx.process.sig_queues().is_empty() {
+        return None;
+    }
+
     let sig_dispositions = ctx.process.sig_dispositions().lock();
     let sig_dispositions = sig_dispositions.lock();
 
@@ -404,8 +409,7 @@ pub(crate) fn handle_user_signal(
             // Reference:
             // <https://elixir.bootlin.com/linux/v6.17.5/source/arch/riscv/include/uapi/asm/ptrace.h#L94-L98>,
             // <https://elixir.bootlin.com/linux/v6.17.5/source/arch/riscv/include/uapi/asm/ptrace.h#L69-L77>.
-            const FP_STATE_SIZE: usize =
-                size_of::<ostd::arch::cpu::context::QFpuContext>() + 3 * size_of::<u32>();
+            const FP_STATE_SIZE: usize = FpuContext::MAX_SIZE + 3 * size_of::<u32>();
 
             let ucontext_addr = alloc_aligned_in_user_stack(
                 stack_pointer,
@@ -449,10 +453,10 @@ pub(crate) fn handle_user_signal(
             }
             _ => {
                 // Note that this should already be rejected at the `rt_sigaction` system call.
-                return_errno_with_message!(
-                    Errno::EINVAL,
+                return Err(errno!(
+                    EINVAL,
                     "this architecture currently requires SA_RESTORER"
-                )
+                ));
             }
         }
     };

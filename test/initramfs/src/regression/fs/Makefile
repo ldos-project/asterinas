@@ -2,11 +2,13 @@
 
 SUBDIRS := \
 	empty_write \
-	ext2 \
+	exfat \
+	ext \
 	fdatasync \
 	getcwd \
 	inotify \
 	isolation \
+	link \
 	mount \
 	name_max \
 	overlayfs \

@@ -39,6 +39,9 @@ impl NetlinkSocketTable {
 pub(crate) trait SupportedNetlinkProtocol {
     type Message: 'static + Send;
 
+    /// The netlink protocol ID.
+    const PROTOCOL_ID: NetlinkProtocolId;
+
     fn socket_table() -> &'static RwMutex<ProtocolSocketTable<Self::Message>>;
 
     fn bind(
@@ -54,16 +57,16 @@ pub(crate) trait SupportedNetlinkProtocol {
         Self::Message: QueueableMessage,
     {
         let socket_table = Self::socket_table().read();
-        socket_table.unicast(dst_port, message)
+        socket_table.unicast(UNSPECIFIED_PORT, dst_port, message)
     }
 
-    #[cfg_attr(not(ktest), expect(dead_code))]
     fn multicast(dst_groups: GroupIdSet, message: Self::Message) -> Result<()>
     where
         Self::Message: MulticastMessage,
     {
         let socket_table = Self::socket_table().read();
-        socket_table.multicast(dst_groups, message)
+        socket_table.multicast(dst_groups, &message, &[]);
+        Ok(())
     }
 }
 
@@ -71,6 +74,8 @@ pub(crate) enum NetlinkRouteProtocol {}
 
 impl SupportedNetlinkProtocol for NetlinkRouteProtocol {
     type Message = RtnlMessage;
+
+    const PROTOCOL_ID: NetlinkProtocolId = StandardNetlinkProtocol::ROUTE as NetlinkProtocolId;
 
     fn socket_table() -> &'static RwMutex<ProtocolSocketTable<Self::Message>> {
         &NETLINK_SOCKET_TABLE.get().unwrap().route
@@ -81,6 +86,9 @@ pub(crate) enum NetlinkUeventProtocol {}
 
 impl SupportedNetlinkProtocol for NetlinkUeventProtocol {
     type Message = UeventMessage;
+
+    const PROTOCOL_ID: NetlinkProtocolId =
+        StandardNetlinkProtocol::KOBJECT_UEVENT as NetlinkProtocolId;
 
     fn socket_table() -> &'static RwMutex<ProtocolSocketTable<Self::Message>> {
         &NETLINK_SOCKET_TABLE.get().unwrap().uevent
@@ -135,7 +143,7 @@ impl<Message: 'static> ProtocolSocketTable<Message> {
         };
 
         if self.unicast_sockets.contains_key(&port) {
-            return_errno_with_message!(Errno::EADDRINUSE, "the netlink port is already in use");
+            return Err(errno!(EADDRINUSE, "the netlink port is already in use"));
         }
 
         self.unicast_sockets.insert(port, receiver);
@@ -148,20 +156,27 @@ impl<Message: 'static> ProtocolSocketTable<Message> {
         Ok(BoundHandle::new(socket_table, port, addr.groups()))
     }
 
-    fn unicast(&self, dst_port: PortNum, message: Message) -> Result<()>
+    fn unicast(&self, src_port: PortNum, dst_port: PortNum, message: Message) -> Result<()>
     where
         Message: QueueableMessage,
     {
-        let Some(receiver) = self.unicast_sockets.get(&dst_port) else {
-            // FIXME: Should we return error here?
-            return Ok(());
-        };
-        receiver.enqueue_message(message);
+        let receiver = self
+            .unicast_sockets
+            .get(&dst_port)
+            .ok_or_else(|| errno!(ECONNREFUSED, "no socket is bound to the destination port"))?;
 
-        Ok(())
+        // TODO: Check that the destination socket's connected peer matches the sender.
+        if src_port == UNSPECIFIED_PORT {
+            receiver.enqueue_message_with_async_error(message);
+            Ok(())
+        } else {
+            receiver.enqueue_message(message)
+        }
     }
 
-    fn multicast(&self, dst_groups: GroupIdSet, message: Message) -> Result<()>
+    /// Delivers to group members other than the excluded ports, typically the sender and
+    /// the unicast destination.
+    fn multicast(&self, dst_groups: GroupIdSet, message: &Message, excluded_ports: &[PortNum])
     where
         Message: MulticastMessage,
     {
@@ -171,14 +186,16 @@ impl<Message: 'static> ProtocolSocketTable<Message> {
             };
 
             for port_num in group.members() {
+                if excluded_ports.contains(port_num) {
+                    continue;
+                }
+
                 let Some(receiver) = self.unicast_sockets.get(port_num) else {
                     continue;
                 };
-                receiver.enqueue_message(message.clone());
+                receiver.enqueue_message_with_async_error(message.clone());
             }
         }
-
-        Ok(())
     }
 }
 
@@ -209,6 +226,26 @@ impl<Message: 'static> BoundHandle<Message> {
 
     pub(super) const fn port(&self) -> PortNum {
         self.port
+    }
+
+    pub(super) fn send(
+        &self,
+        dst_port: PortNum,
+        dst_groups: GroupIdSet,
+        message: Message,
+    ) -> Result<()>
+    where
+        Message: MulticastMessage,
+    {
+        let socket_table = self.socket_table.read();
+        socket_table.multicast(dst_groups, &message, &[self.port, dst_port]);
+
+        if dst_port == UNSPECIFIED_PORT {
+            // TODO: Deliver to the kernel socket at port 0 when the protocol supports it.
+            return Ok(());
+        }
+
+        socket_table.unicast(self.port, dst_port, message)
     }
 
     pub(super) const fn addr(&self) -> NetlinkSocketAddr {

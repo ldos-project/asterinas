@@ -14,10 +14,23 @@ preceding one:
 ldosproject/osdk -> ldosproject/nix -> ldosproject/asterinas
 ```
 
+<<<<<<< HEAD
 `ldosproject/osdk` contains tools for building OSDK itself and developing
 OSDK-based kernels. The later images add, respectively, Nix tooling and cached
 Nix packages (`ldosproject/nix`), and Asterinas kernel-specific development
 tools (`ldosproject/asterinas`).
+||||||| 419483529
+`asterinas/osdk-dev` contains tools for building OSDK itself and developing
+OSDK-based kernels. The later images add, respectively, Nix tooling and cached
+Nix packages, Asterinas kernel-specific development tools, and agent tooling.
+=======
+`asterinas/osdk-dev` contains tools for building OSDK itself and developing
+OSDK-based kernels, including Nix (with flakes enabled, without channels) and
+the QEMU built from the flake.
+The later Docker images add, respectively, Nix utilities with a pinned
+`<nixpkgs>` path and prebuilt test packages, Asterinas kernel-specific
+development tools, and agent tooling.
+>>>>>>> 2912c53908ad0e910fa7659f3b4ba1cc6b1a2d0e
 
 ## Building Docker Images
 

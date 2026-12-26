@@ -14,10 +14,10 @@ pub(super) fn sys_set_robust_list(
     );
 
     if len != size_of::<RobustListHead>() {
-        return_errno_with_message!(
-            Errno::EINVAL,
+        return Err(errno!(
+            EINVAL,
             "the length is not equal to the size of the robust list head"
-        );
+        ));
     }
 
     // Like Linux, only remember the address. User space keeps updating the list, so it is read

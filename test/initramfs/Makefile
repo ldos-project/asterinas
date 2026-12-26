@@ -50,6 +50,7 @@ INITRAMFS_IMAGE := $(BUILD_DIR)/initramfs.cpio.gz
 INITRAMFS_COMPRESSED := true
 endif
 EXT2_IMAGE := $(BUILD_DIR)/ext2.img
+EXT4_IMAGE := $(BUILD_DIR)/ext4.img
 EXFAT_IMAGE := $(BUILD_DIR)/exfat.img
 LTP_DEV_IMAGE := $(BUILD_DIR)/ltp_dev.img
 SSD_IMAGE := $(BUILD_DIR)/nvme0n1.img
@@ -107,11 +108,29 @@ endif
 
 .PHONY: data-disk-images
 ifeq ($(TARGET_ARCH), loongarch64)
+<<<<<<< HEAD
 data-disk-images: $(EXT2_IMAGE) $(EXFAT_IMAGE) $(CAPTURE_IMAGE)
+||||||| 419483529
+data-disk-images: $(EXT2_IMAGE) $(EXFAT_IMAGE)
+=======
+data-disk-images: $(EXT2_IMAGE) $(EXT4_IMAGE) $(EXFAT_IMAGE)
+>>>>>>> 2912c53908ad0e910fa7659f3b4ba1cc6b1a2d0e
 else ifeq ($(XFSTESTS_NEEDS_BLOCK_DEVICES), true)
+<<<<<<< HEAD
 data-disk-images: $(EXT2_IMAGE) $(EXFAT_IMAGE) $(LTP_DEV_IMAGE) $(SSD_IMAGE) $(XFSTESTS_TEST_IMAGE) $(XFSTESTS_SCRATCH_IMAGE) $(CAPTURE_IMAGE)
+||||||| 419483529
+data-disk-images: $(EXT2_IMAGE) $(EXFAT_IMAGE) $(LTP_DEV_IMAGE) $(SSD_IMAGE) $(XFSTESTS_TEST_IMAGE) $(XFSTESTS_SCRATCH_IMAGE)
+=======
+data-disk-images: $(EXT2_IMAGE) $(EXT4_IMAGE) $(EXFAT_IMAGE) $(LTP_DEV_IMAGE) $(SSD_IMAGE) $(XFSTESTS_TEST_IMAGE) $(XFSTESTS_SCRATCH_IMAGE)
+>>>>>>> 2912c53908ad0e910fa7659f3b4ba1cc6b1a2d0e
 else
+<<<<<<< HEAD
 data-disk-images: $(EXT2_IMAGE) $(EXFAT_IMAGE) $(LTP_DEV_IMAGE) $(SSD_IMAGE) $(CAPTURE_IMAGE)
+||||||| 419483529
+data-disk-images: $(EXT2_IMAGE) $(EXFAT_IMAGE) $(LTP_DEV_IMAGE) $(SSD_IMAGE)
+=======
+data-disk-images: $(EXT2_IMAGE) $(EXT4_IMAGE) $(EXFAT_IMAGE) $(LTP_DEV_IMAGE) $(SSD_IMAGE)
+>>>>>>> 2912c53908ad0e910fa7659f3b4ba1cc6b1a2d0e
 endif
 
 .PHONY: $(INITRAMFS_IMAGE)
@@ -249,6 +268,14 @@ $(EXT2_IMAGE):
 	@mkdir -p $(BUILD_DIR)
 	@dd if=/dev/zero of=$(EXT2_IMAGE) bs=2G count=1
 	@mke2fs $(EXT2_IMAGE)
+
+EXT4_SUPPORTED_FEATURES := extent,filetype,^has_journal,^metadata_csum,^64bit,^flex_bg,^inline_data,^resize_inode,^dir_index,^huge_file,^dir_nlink,^extra_isize
+
+$(EXT4_IMAGE):
+	@mkdir -p $(BUILD_DIR)
+	@truncate -s 128M $@
+	@mke2fs -q -F -t ext4 -b 4096 -I 256 \
+		-O $(EXT4_SUPPORTED_FEATURES) $@
 
 $(EXFAT_IMAGE):
 	@mkdir -p $(BUILD_DIR)

@@ -447,10 +447,17 @@ pub(crate) fn get_init_process() -> Option<&'static Arc<Process>> {
 
 fn init_in_first_kthread(path_resolver: &PathResolver) {
     component::init_all(InitStage::Kthread, component::parse_metadata!()).unwrap();
+<<<<<<< HEAD
     // Initializes the work queue and the other kernel threads' state. This must happen
     // before interrupts are enabled, in case any IRQ handler uses the work queue as a
     // bottom half.
     thread::init_in_first_kthread();
+||||||| 419483529
+    crate::thread::init_in_first_kthread();
+=======
+    crate::thread::init_in_first_kthread();
+    crate::vm::init_in_first_kthread();
+>>>>>>> 2912c53908ad0e910fa7659f3b4ba1cc6b1a2d0e
     crate::fs::init_in_first_kthread(path_resolver);
 
     #[cfg(not(baseline_asterinas))]

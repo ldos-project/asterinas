@@ -47,8 +47,8 @@ impl NetlinkRouteKernelSocket {
             RtnlSegment::GetAddr(request_segment) => {
                 addr::do_get_addr(request_segment, strict_check)
             }
-            _ => Err(Error::with_message(
-                Errno::EOPNOTSUPP,
+            _ => Err(errno!(
+                EOPNOTSUPP,
                 "the netlink route request is not supported",
             )),
         };
@@ -86,7 +86,7 @@ impl NetlinkRouteKernelSocket {
             let response = RtnlMessage::new(segments);
             debug!("netlink route response: {:?}", response);
 
-            NetlinkRouteProtocol::unicast(dst_port, response).unwrap();
+            let _ = NetlinkRouteProtocol::unicast(dst_port, response);
         }
     }
 
@@ -99,7 +99,7 @@ impl NetlinkRouteKernelSocket {
 
         debug!("netlink route error: {:?}", response);
 
-        NetlinkRouteProtocol::unicast(dst_port, response).unwrap();
+        let _ = NetlinkRouteProtocol::unicast(dst_port, response);
     }
 }
 

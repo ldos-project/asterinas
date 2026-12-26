@@ -29,7 +29,16 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libelf-dev \
     bison
 
+<<<<<<< HEAD
 WORKDIR /tmp
+||||||| 419483529
+WORKDIR /root
+RUN git clone https://github.com/asterinas/linux_vdso.git && \
+    cd linux_vdso && \
+    git checkout 8af5717
+=======
+RUN --mount=type=cache,target=/root/.cache/nix install-aster-nix-pkg vdso /root/linux_vdso
+>>>>>>> 2912c53908ad0e910fa7659f3b4ba1cc6b1a2d0e
 
 RUN wget https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.2.10.tar.xz && \
     echo "57c562c3cd2753f232549cab05c8ad770ed848ae86401619c7581bdffaeea4fe  linux-6.2.10.tar.xz" | sha256sum -c -

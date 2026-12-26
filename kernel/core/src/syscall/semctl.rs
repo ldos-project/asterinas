@@ -20,7 +20,7 @@ pub(super) fn sys_semctl(
     ctx: &Context,
 ) -> Result<SyscallReturn> {
     let Ok(semid) = IpcId::try_from(semid.cast_unsigned()) else {
-        return_errno_with_message!(Errno::EINVAL, "non-positive semaphore IDs are invalid");
+        return Err(errno!(EINVAL, "non-positive semaphore IDs are invalid"));
     };
     let cmd = IpcControlCmd::try_from(op)?;
 
@@ -30,7 +30,7 @@ pub(super) fn sys_semctl(
     );
 
     let ns_proxy = ctx.thread_local.borrow_ns_proxy();
-    let ipc_ns = ns_proxy.unwrap().ipc_ns();
+    let ipc_ns = ns_proxy.ipc_ns();
 
     match cmd {
         IpcControlCmd::IPC_RMID => {
