@@ -338,6 +338,7 @@ name = "aster-nvme"
 version = "0.1.0"
 dependencies = [
  "aster-block",
+ "aster-device",
  "aster-pci",
  "aster-util",
  "component",
@@ -354,6 +355,7 @@ name = "aster-pci"
 version = "0.1.0"
 dependencies = [
  "align_ext",
+ "aster-device",
  "bitflags 2.13.0",
  "component",
  "fdt",
@@ -487,6 +489,7 @@ dependencies = [
  "aster-block",
  "aster-cmdline",
  "aster-console",
+ "aster-device",
  "aster-fuse",
  "aster-input",
  "aster-network",
