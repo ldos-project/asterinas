@@ -3,7 +3,7 @@
 use ostd::mm::VmIo;
 
 use super::{
-    SyscallReturn, sched_get_priority_max::static_to_rt, sched_getattr::access_sched_attr_with,
+    SyscallReturn, sched_get_priority_max::static_to_rt, sched_setattr::update_sched_attr_with,
 };
 use crate::{prelude::*, sched::SchedPolicy, thread::Tid};
 
@@ -28,7 +28,7 @@ pub(super) fn sys_sched_setparam(tid: Tid, addr: Vaddr, ctx: &Context) -> Result
         }
         Ok(())
     };
-    access_sched_attr_with(tid, ctx, |attr| attr.update_policy(update))?;
+    update_sched_attr_with(tid, ctx, |attr| attr.update_policy(update))?;
 
     Ok(SyscallReturn::Return(0))
 }

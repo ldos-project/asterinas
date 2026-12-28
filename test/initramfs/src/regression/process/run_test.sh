@@ -16,6 +16,7 @@ fi
 ./clone3/clone_process
 
 ./cpu_affinity/cpu_affinity
+./cpu_affinity/permission
 
 ./execve/execve
 ./execve/execve_comm
@@ -60,6 +61,7 @@ fi
 ./sched/sched_inherit
 ./sched/sched_param_getset
 ./sched/sched_param_idle
+./sched/sched_set_permission
 ./sched/setpriority_permission
 
 ./signal/kill
