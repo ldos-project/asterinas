@@ -39,7 +39,7 @@ pub(crate) struct ThreadLocal {
     /// File table.
     file_table: RefCell<Option<RwArc<FileTable>>>,
     /// File system.
-    fs: RefCell<Arc<ThreadFsInfo>>,
+    fs: RefCell<Option<Arc<ThreadFsInfo>>>,
 
     // Supplementary userspace CPU context.
     supp_user_context: SuppUserContext,
@@ -78,7 +78,7 @@ impl ThreadLocal {
             page_fault_disabled: Cell::new(false),
             robust_list: Cell::new(None),
             file_table: RefCell::new(Some(file_table)),
-            fs: RefCell::new(fs),
+            fs: RefCell::new(Some(fs)),
             supp_user_context,
             sig_stack: RefCell::new(SigStack::default()),
             sig_mask_saved: Cell::new(None),
@@ -143,26 +143,44 @@ impl ThreadLocal {
         &self.robust_list
     }
 
+    /// Returns a reference to the file table.
     pub(crate) fn borrow_file_table(&self) -> FileTableRef<'_> {
-        ThreadLocalOptionRef(self.file_table.borrow())
+        Ref::map(self.file_table.borrow(), |file_table| {
+            file_table.as_ref().unwrap()
+        })
     }
 
+    /// Returns a mutable reference to the file table.
     pub(crate) fn borrow_file_table_mut(&self) -> FileTableRefMut<'_> {
-        ThreadLocalOptionRefMut(self.file_table.borrow_mut())
+        RefMut::map(self.file_table.borrow_mut(), |file_table| {
+            file_table.as_mut().unwrap()
+        })
     }
 
+    /// Removes the file table and returns it.
+    pub(super) fn remove_file_table(&self) -> Option<RwArc<FileTable>> {
+        self.file_table.borrow_mut().take()
+    }
+
+    /// Returns a reference to the file system information.
     pub(crate) fn borrow_fs(&self) -> Ref<'_, Arc<ThreadFsInfo>> {
-        self.fs.borrow()
+        Ref::map(self.fs.borrow(), |fs| fs.as_ref().unwrap())
     }
 
+    /// Returns a mutable reference to the file system information.
     pub(in crate::process) fn borrow_fs_mut(&self) -> RefMut<'_, Arc<ThreadFsInfo>> {
-        self.fs.borrow_mut()
+        RefMut::map(self.fs.borrow_mut(), |fs| fs.as_mut().unwrap())
+    }
+
+    /// Removes the file system information and returns it.
+    pub(super) fn remove_fs(&self) -> Option<Arc<ThreadFsInfo>> {
+        self.fs.borrow_mut().take()
     }
 
     pub(crate) fn is_fs_shared(&self) -> bool {
         // If the filesystem information is not shared, its reference count should be exactly 2:
         // one reference is held by `ThreadLocal` and the other by `PosixThread`.
-        Arc::strong_count(&self.fs.borrow()) > 2
+        Arc::strong_count(&self.borrow_fs()) > 2
     }
 
     pub(crate) fn supp_user_context(&self) -> &SuppUserContext {
@@ -193,12 +211,23 @@ impl ThreadLocal {
         self.user_ns.borrow()
     }
 
-    pub(crate) fn borrow_ns_proxy(&self) -> NsProxyRef<'_> {
-        ThreadLocalOptionRef(self.ns_proxy.borrow())
+    /// Returns a reference to the namespace proxy.
+    pub(crate) fn borrow_ns_proxy(&self) -> Ref<'_, Arc<NsProxy>> {
+        Ref::map(self.ns_proxy.borrow(), |ns_proxy| {
+            ns_proxy.as_ref().unwrap()
+        })
     }
 
-    pub(in crate::process) fn borrow_ns_proxy_mut(&self) -> NsProxyRefMut<'_> {
-        ThreadLocalOptionRefMut(self.ns_proxy.borrow_mut())
+    /// Returns a mutable reference to the namespace proxy.
+    pub(in crate::process) fn borrow_ns_proxy_mut(&self) -> RefMut<'_, Arc<NsProxy>> {
+        RefMut::map(self.ns_proxy.borrow_mut(), |ns_proxy| {
+            ns_proxy.as_mut().unwrap()
+        })
+    }
+
+    /// Removes the namespace proxy and returns it.
+    pub(super) fn remove_ns_proxy(&self) -> Option<Arc<NsProxy>> {
+        self.ns_proxy.borrow_mut().take()
     }
 }
 
@@ -299,54 +328,10 @@ impl SuppUserContext {
 }
 
 /// An immutable, shared reference to the file table in [`ThreadLocal`].
-pub(crate) type FileTableRef<'a> = ThreadLocalOptionRef<'a, RwArc<FileTable>>;
-
-/// An immutable, shared reference to the `NsProxy` in [`ThreadLocal`].
-pub(crate) type NsProxyRef<'a> = ThreadLocalOptionRef<'a, Arc<NsProxy>>;
-
-/// An immutable, shared reference to thread-local data contained within a `RefCell<Option<..>>`.
-pub(crate) struct ThreadLocalOptionRef<'a, T>(Ref<'a, Option<T>>);
-
-impl<T> ThreadLocalOptionRef<'_, T> {
-    /// Unwraps and returns a reference to the data.
-    ///
-    /// # Panics
-    ///
-    /// This method will panic if the thread has exited and the data has been dropped.
-    pub(crate) fn unwrap(&self) -> &T {
-        self.0.as_ref().unwrap()
-    }
-}
+pub(crate) type FileTableRef<'a> = Ref<'a, RwArc<FileTable>>;
 
 /// A mutable, exclusive reference to the file table in [`ThreadLocal`].
-pub(crate) type FileTableRefMut<'a> = ThreadLocalOptionRefMut<'a, RwArc<FileTable>>;
-
-/// A mutable, exclusive reference to the `NsProxy` in [`ThreadLocal`].
-pub(in crate::process) type NsProxyRefMut<'a> = ThreadLocalOptionRefMut<'a, Arc<NsProxy>>;
-
-/// A mutable, exclusive reference to thread-local data contained within a `RefCell<Option<..>>`.
-pub(crate) struct ThreadLocalOptionRefMut<'a, T>(RefMut<'a, Option<T>>);
-
-impl<T> ThreadLocalOptionRefMut<'_, T> {
-    /// Unwraps and returns a reference to the data.
-    ///
-    /// # Panics
-    ///
-    /// This method will panic if the thread has exited and the data has been dropped.
-    pub(crate) fn unwrap(&mut self) -> &mut T {
-        self.0.as_mut().unwrap()
-    }
-
-    /// Removes the data and returns it.
-    pub(super) fn remove(&mut self) -> Option<T> {
-        self.0.take()
-    }
-
-    /// Replaces the data with a new one, returning the old one.
-    pub(in crate::process) fn replace(&mut self, new: Option<T>) -> Option<T> {
-        core::mem::replace(&mut *self.0, new)
-    }
-}
+pub(crate) type FileTableRefMut<'a> = RefMut<'a, RwArc<FileTable>>;
 
 /// A trait to provide the `as_thread_local` method for tasks.
 pub(crate) trait AsThreadLocal {

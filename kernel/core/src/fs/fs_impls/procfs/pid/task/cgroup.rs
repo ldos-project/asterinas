@@ -34,7 +34,7 @@ impl ProcFileOps for CgroupFileOps {
 
     fn read_at(&self, offset: usize, writer: &mut VmWriter) -> Result<usize> {
         let Some(process) = self.0.process() else {
-            return_errno_with_message!(Errno::ESRCH, "the process does not exist");
+            return Err(errno!(ESRCH, "the process does not exist"));
         };
 
         let cgroup: Arc<dyn CgroupSysNode> = match process.cgroup().get() {
@@ -45,7 +45,7 @@ impl ProcFileOps for CgroupFileOps {
         let current_task = Task::current().unwrap();
         let thread_local = current_task.as_thread_local().unwrap();
         let ns_proxy = thread_local.borrow_ns_proxy();
-        let cgroup_ns = ns_proxy.unwrap().cgroup_ns();
+        let cgroup_ns = ns_proxy.cgroup_ns();
         let path = cgroup_ns.virtualize_path(cgroup);
 
         let mut printer = VmPrinter::new_skip(writer, offset);

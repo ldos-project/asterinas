@@ -22,14 +22,20 @@ use crate::{
         private::SocketPrivate,
         util::{
             MessageHeader, RecvFlags, RecvOutput, SendFlags, SocketAddr,
-            datagram_common::{Bound, Inner, select_remote_and_bind},
+            datagram_common::{Bound, Inner, SendRecv, select_remote_and_bind},
             options::{
                 GetSocketLevelOption, SetSocketLevelOption, SocketOptionSet, SocketTimeouts,
             },
         },
     },
     prelude::*,
-    process::signal::{PollHandle, Pollable, Pollee},
+    process::{
+        UserNamespace,
+        credentials::capabilities::CapSet,
+        posix_thread::AsPosixThread,
+        signal::{PollHandle, Pollable, Pollee},
+    },
+    security::lsm::hooks as lsm_hooks,
     util::{MultiRead, MultiWrite, net::SockType},
 };
 
@@ -63,7 +69,8 @@ impl OptionSet {
 
 impl<P: SupportedNetlinkProtocol> NetlinkSocket<P>
 where
-    BoundNetlink<P::Message>: Bound<Endpoint = NetlinkSocketAddr, SendOptions = NetlinkOptionSet>,
+    BoundNetlink<P::Message>:
+        SendRecv<Endpoint = NetlinkSocketAddr, SendOptions = NetlinkOptionSet>,
 {
     pub(crate) fn new(is_nonblocking: bool, socket_type: SockType) -> Arc<Self> {
         debug_assert!(socket_type == SockType::SOCK_RAW || socket_type == SockType::SOCK_DGRAM);
@@ -120,7 +127,8 @@ where
 
 impl<P: SupportedNetlinkProtocol> Socket for NetlinkSocket<P>
 where
-    BoundNetlink<P::Message>: Bound<Endpoint = NetlinkSocketAddr, SendOptions = NetlinkOptionSet>,
+    BoundNetlink<P::Message>:
+        SendRecv<Endpoint = NetlinkSocketAddr, SendOptions = NetlinkOptionSet>,
 {
     fn bind(&self, socket_addr: SocketAddr) -> Result<()> {
         let endpoint = socket_addr.try_into()?;
@@ -131,6 +139,7 @@ where
     fn connect(&self, socket_addr: SocketAddr) -> Result<()> {
         let endpoint = socket_addr.try_into()?;
 
+        check_destination_permission(&endpoint)?;
         self.inner.write().connect(&endpoint, &self.pollee)
     }
 
@@ -177,7 +186,11 @@ where
 
         if reader.is_empty() {
             // Based on how Linux behaves, zero-sized messages are not allowed for netlink sockets.
-            return_errno_with_message!(Errno::ENODATA, "there are no data to send");
+            return Err(errno!(ENODATA, "there are no data to send"));
+        }
+
+        if let Some(remote) = &remote {
+            check_destination_permission(remote)?;
         }
 
         // TODO: Make sure our blocking behavior matches that of Linux
@@ -250,7 +263,7 @@ where
 
 impl<P: SupportedNetlinkProtocol> SocketPrivate for NetlinkSocket<P>
 where
-    BoundNetlink<P::Message>: Bound<Endpoint = NetlinkSocketAddr, SendOptions = NetlinkOptionSet>,
+    BoundNetlink<P::Message>: Bound<Endpoint = NetlinkSocketAddr>,
 {
     fn is_nonblocking(&self) -> bool {
         self.common.is_nonblocking()
@@ -259,7 +272,7 @@ where
 
 impl<P: SupportedNetlinkProtocol> Pollable for NetlinkSocket<P>
 where
-    BoundNetlink<P::Message>: Bound<Endpoint = NetlinkSocketAddr, SendOptions = NetlinkOptionSet>,
+    BoundNetlink<P::Message>: Bound<Endpoint = NetlinkSocketAddr>,
 {
     fn poll(&self, mask: IoEvents, poller: Option<&mut PollHandle>) -> IoEvents {
         self.pollee
@@ -276,6 +289,10 @@ impl<P: SupportedNetlinkProtocol> GetSocketLevelOption
 {
     fn socket_type(&self) -> SockType {
         self.1
+    }
+
+    fn socket_protocol(&self) -> Option<i32> {
+        Some(P::PROTOCOL_ID as i32)
     }
 
     fn is_listening(&self) -> bool {
@@ -340,8 +357,27 @@ fn do_netlink_setsockopt<P: SupportedNetlinkProtocol>(
             options.netlink.set_strict_check(*strict.get().unwrap());
         }
         _ =>
-            return_errno_with_message!(Errno::ENOPROTOOPT, "the socket option to be set is unknown"),
+            return Err(errno!(
+                ENOPROTOOPT,
+                "the socket option to be set is unknown"
+            )),
     });
 
     Ok(())
+}
+
+/// Requires `CAP_NET_ADMIN` for destinations other than the kernel's unicast port.
+fn check_destination_permission(dst: &NetlinkSocketAddr) -> Result<()> {
+    if *dst == NetlinkSocketAddr::new_unspecified() {
+        return Ok(());
+    }
+
+    let thread = current_thread!();
+    let posix_thread = thread.as_posix_thread().unwrap();
+
+    lsm_hooks::on_capable(lsm_hooks::CapableContext::new(
+        UserNamespace::get_init_singleton().as_ref(),
+        posix_thread,
+        CapSet::NET_ADMIN,
+    ))
 }

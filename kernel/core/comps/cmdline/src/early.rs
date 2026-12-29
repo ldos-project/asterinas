@@ -16,14 +16,17 @@
 //! even the heap allocator is not ready.
 //! As such, all parser logic in this module has to be written as const expressions.
 
-use ostd::{boot::EarlyCmdline, log::LevelFilter};
+use ostd::{
+    boot::{AcceptMemoryMode, EarlyCmdline},
+    log::LevelFilter,
+};
 
 use crate::parse_utils::{parse_loglevel_at, strip_linux_double_quotes};
 
 /// Kernel command-line keys consumed by [`early_cmdline_parser`].
 ///
 /// These are stripped during dispatch so they are not forwarded to init.
-const EARLY_PARAMS: &[&str] = &["earlycon", "loglevel"];
+const EARLY_PARAMS: &[&str] = &["earlycon", "loglevel", "accept_memory"];
 
 /// Returns whether `key` is handled only by the early parser.
 pub(super) fn is_early_param(key: &str) -> bool {
@@ -40,6 +43,8 @@ pub(super) fn is_early_param(key: &str) -> bool {
 /// - `earlycon` — enables the early UART console (exact token match).
 /// - `loglevel=N` — sets the OSTD log filter (`N` in `0..=8`, see [`LevelFilter`]).
 /// - `loglevel=LEVEL` — also accepts textual levels such as `error` or `debug`.
+/// - `accept_memory=lazy|eager` — on x86 TDX guests, selects on-demand or eager
+///   memory acceptance.
 /// - `--` — stops parsing; all following tokens are for the init process.
 ///
 /// Double quotes (`"`) protect spaces inside one token (Linux-compatible).
@@ -49,6 +54,7 @@ pub(super) fn is_early_param(key: &str) -> bool {
 const fn early_cmdline_parser(cmdline: &str) -> EarlyCmdline {
     let mut has_early_console = false;
     let mut log_level = LevelFilter::Debug;
+    let mut accept_memory_mode = AcceptMemoryMode::Lazy;
 
     let bytes: &[u8] = cmdline.as_bytes();
     let mut index = 0;
@@ -87,15 +93,142 @@ const fn early_cmdline_parser(cmdline: &str) -> EarlyCmdline {
             && let Some(parsed_log_level) = parse_loglevel_at(value)
         {
             log_level = parsed_log_level;
+        } else if let Some((key, value)) = token.split_at_checked(14)
+            && matches!(key, b"accept_memory=")
+            && let Some(parsed_mode) = parse_accept_memory_at(value)
+        {
+            accept_memory_mode = parsed_mode;
         }
     }
 
     EarlyCmdline {
         log_level,
         has_early_console,
+        accept_memory_mode,
     }
 }
 
+<<<<<<< HEAD
+||||||| 419483529
+/// Strips Linux-style surrounding quotes from a token or value.
+const fn strip_linux_double_quotes(bytes: &[u8], start: usize, end: usize) -> &[u8] {
+    let (new_start, new_end) = if start < end && bytes[start] == b'"' {
+        let new_start = start + 1;
+        if new_start < end && bytes[end - 1] == b'"' {
+            (new_start, end - 1)
+        } else {
+            (new_start, end)
+        }
+    } else {
+        (start, end)
+    };
+    bytes.split_at(new_start).1.split_at(new_end - new_start).0
+}
+
+/// Parses a `loglevel` value.
+///
+/// Accepts `0..=8` or lowercase level names. Returns `None` for malformed values
+/// so they do not override earlier valid settings.
+const fn parse_loglevel_at(bytes: &[u8]) -> Option<LevelFilter> {
+    let bytes = strip_linux_double_quotes(bytes, 0, bytes.len());
+
+    if bytes.is_empty() {
+        return None;
+    }
+
+    if bytes[0].is_ascii_digit() {
+        if let Ok(result) = u8::from_ascii_bytes_radix(bytes, 10)
+            && result <= 8
+        {
+            return Some(LevelFilter::from_u8(result));
+        }
+        return None;
+    }
+
+    parse_loglevel_name_at(bytes)
+}
+
+/// Parses lowercase textual loglevel names.
+const fn parse_loglevel_name_at(bytes: &[u8]) -> Option<LevelFilter> {
+    match bytes {
+        b"off" => Some(LevelFilter::Off),
+        b"emerg" => Some(LevelFilter::Emerg),
+        b"alert" => Some(LevelFilter::Alert),
+        b"crit" => Some(LevelFilter::Crit),
+        b"error" | b"err" => Some(LevelFilter::Error),
+        b"warning" | b"warn" => Some(LevelFilter::Warning),
+        b"notice" => Some(LevelFilter::Notice),
+        b"info" => Some(LevelFilter::Info),
+        b"debug" => Some(LevelFilter::Debug),
+        _ => None,
+    }
+}
+
+=======
+/// Strips Linux-style surrounding quotes from a token or value.
+const fn strip_linux_double_quotes(bytes: &[u8], start: usize, end: usize) -> &[u8] {
+    let (new_start, new_end) = if start < end && bytes[start] == b'"' {
+        let new_start = start + 1;
+        if new_start < end && bytes[end - 1] == b'"' {
+            (new_start, end - 1)
+        } else {
+            (new_start, end)
+        }
+    } else {
+        (start, end)
+    };
+    bytes.split_at(new_start).1.split_at(new_end - new_start).0
+}
+
+/// Parses a `loglevel` value.
+///
+/// Accepts `0..=8` or lowercase level names. Returns `None` for malformed values
+/// so they do not override earlier valid settings.
+const fn parse_loglevel_at(bytes: &[u8]) -> Option<LevelFilter> {
+    let bytes = strip_linux_double_quotes(bytes, 0, bytes.len());
+
+    if bytes.is_empty() {
+        return None;
+    }
+
+    if bytes[0].is_ascii_digit() {
+        if let Ok(result) = u8::from_ascii_bytes_radix(bytes, 10)
+            && result <= 8
+        {
+            return Some(LevelFilter::from_u8(result));
+        }
+        return None;
+    }
+
+    parse_loglevel_name_at(bytes)
+}
+
+/// Parses lowercase textual loglevel names.
+const fn parse_loglevel_name_at(bytes: &[u8]) -> Option<LevelFilter> {
+    match bytes {
+        b"off" => Some(LevelFilter::Off),
+        b"emerg" => Some(LevelFilter::Emerg),
+        b"alert" => Some(LevelFilter::Alert),
+        b"crit" => Some(LevelFilter::Crit),
+        b"error" | b"err" => Some(LevelFilter::Error),
+        b"warning" | b"warn" => Some(LevelFilter::Warning),
+        b"notice" => Some(LevelFilter::Notice),
+        b"info" => Some(LevelFilter::Info),
+        b"debug" => Some(LevelFilter::Debug),
+        _ => None,
+    }
+}
+
+const fn parse_accept_memory_at(bytes: &[u8]) -> Option<AcceptMemoryMode> {
+    let bytes = strip_linux_double_quotes(bytes, 0, bytes.len());
+    match bytes {
+        b"lazy" => Some(AcceptMemoryMode::Lazy),
+        b"eager" => Some(AcceptMemoryMode::Eager),
+        _ => None,
+    }
+}
+
+>>>>>>> bc0ae69cd57f22dac61cdbff9eccc4a80cb26847
 #[cfg(ktest)]
 mod tests {
     use ostd::prelude::*;
@@ -104,6 +237,7 @@ mod tests {
 
     #[ktest]
     fn is_early_param_recognizes_early_keys() {
+        assert!(is_early_param("accept_memory"));
         assert!(is_early_param("earlycon"));
         assert!(is_early_param("loglevel"));
         assert!(!is_early_param("log_level"));
@@ -115,6 +249,7 @@ mod tests {
         let result = early_cmdline_parser("");
         assert_eq!(result.log_level, LevelFilter::Debug);
         assert!(!result.has_early_console);
+        assert!(matches!(result.accept_memory_mode, AcceptMemoryMode::Lazy));
     }
 
     #[ktest]
@@ -209,5 +344,45 @@ mod tests {
         let result = early_cmdline_parser("loglevel=0 \"ignored -- token\" earlycon");
         assert_eq!(result.log_level, LevelFilter::Off);
         assert!(result.has_early_console);
+    }
+
+    #[ktest]
+    fn accept_memory_parses_quoted_values() {
+        assert_eq!(
+            early_cmdline_parser("accept_memory=eager").accept_memory_mode,
+            AcceptMemoryMode::Eager
+        );
+        assert_eq!(
+            early_cmdline_parser("accept_memory=\"eager\"").accept_memory_mode,
+            AcceptMemoryMode::Eager
+        );
+        assert_eq!(
+            early_cmdline_parser("\"accept_memory=eager\"").accept_memory_mode,
+            AcceptMemoryMode::Eager
+        );
+    }
+
+    #[ktest]
+    fn accept_memory_uses_last_valid_value() {
+        assert_eq!(
+            early_cmdline_parser("accept_memory=eager accept_memory=lazy").accept_memory_mode,
+            AcceptMemoryMode::Lazy
+        );
+        assert_eq!(
+            early_cmdline_parser("accept_memory=eager accept_memory=unknown").accept_memory_mode,
+            AcceptMemoryMode::Eager
+        );
+        assert_eq!(
+            early_cmdline_parser("accept_memory=unknown").accept_memory_mode,
+            AcceptMemoryMode::Lazy
+        );
+    }
+
+    #[ktest]
+    fn accept_memory_stops_at_double_dash() {
+        assert_eq!(
+            early_cmdline_parser("accept_memory=eager -- accept_memory=lazy").accept_memory_mode,
+            AcceptMemoryMode::Eager
+        );
     }
 }

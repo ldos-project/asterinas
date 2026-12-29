@@ -47,12 +47,15 @@ pub use self::{
     device::{BusDevice, BusDeviceBuilder},
     driver::{Driver, DriverHandle},
 };
-use crate::common::{
-    AnyDevice, DeviceInternals, Error, Result, SysStr,
-    attr::Attr,
-    node::{Dir, DirAttrOps, SysTreeEdit, add_link, remove_link},
-    registry,
-    subsystem::SubsystemOps,
+use crate::{
+    common::{
+        AnyDevice, DeviceInternals, Error, Result, SysStr,
+        attr::Attr,
+        node::{Dir, DirAttrOps, SysTreeEdit, add_link, remove_link},
+        registry,
+        subsystem::SubsystemOps,
+    },
+    uevent::{self, UeventAction, UeventVars},
 };
 
 /// A kind of bus.
@@ -73,6 +76,16 @@ pub trait Bus: Sized + Send + Sync + 'static {
 
     /// Returns the attributes shared by all devices on this bus.
     fn dev_attrs(&self) -> &'static [Attr<BusDevice<Self>>];
+
+    /// Appends bus-specific entries to a device's uevent environment.
+    ///
+    /// Called for automatic and explicit events and for `uevent` reads.
+    /// Do not add `DRIVER`; the model derives it.
+    ///
+    /// Must not bind, unbind, or remove the same device,
+    /// or read or write its driver-provided attributes,
+    /// because automatic bind/unbind events hold the device's binding lock.
+    fn append_uevent_vars(&self, dev: &BusDevice<Self>, vars: &mut UeventVars) -> Result<()>;
 }
 
 /// Registers a bus, creating `/sys/bus/<name>/{devices,drivers}`.
@@ -139,6 +152,7 @@ impl<B: Bus> BusHandle<B> {
         {
             return Err(Error::NameConflict);
         }
+
         let handle = DriverHandle::new(driver, self.weak.clone())?;
         self.drivers_dir.attach_child(handle.dir().clone())?;
         self.drivers.lock().push(handle.clone());
@@ -150,6 +164,7 @@ impl<B: Bus> BusHandle<B> {
                 }
             }
         }
+
         Ok(handle)
     }
 
@@ -166,6 +181,7 @@ impl<B: Bus> BusHandle<B> {
         if !removed {
             return Err(Error::NotFound);
         }
+
         // Close registration and collect every binding in one critical section.
         // Release this lock before waiting on each device's binding lock.
         let devices = driver.state().lock().set_unregistered()?;
@@ -173,6 +189,7 @@ impl<B: Bus> BusHandle<B> {
             let _ = self.unbind_from(&dev, driver);
         }
         let _ = self.drivers_dir.detach_child(driver.name());
+
         Ok(())
     }
 
@@ -226,6 +243,7 @@ impl<B: Bus> BusHandle<B> {
         if !self.bus.matches(dev.payload(), driver.match_data()) {
             return Err(Error::NoDriver);
         }
+
         let _guard = dev.bind_lock().lock();
         if !dev.base().is_added() {
             return Err(Error::NotAdded);
@@ -233,16 +251,21 @@ impl<B: Bus> BusHandle<B> {
         if dev.driver().is_some() {
             return Err(Error::AlreadyBound);
         }
-        driver.state().lock().start_binding(dev)?;
 
-        let result = self.bind_inner(dev, driver);
-        let mut state = driver.state().lock();
-        if result.is_ok() {
-            state.finish_binding(dev);
-        } else {
-            state.abort_binding(dev);
+        driver.state().lock().start_binding(dev)?;
+        if let Err(error) = self.bind_inner(dev, driver) {
+            driver.state().lock().abort_binding(dev);
+            return Err(error);
         }
-        result
+        driver.state().lock().finish_binding(dev);
+
+        if let Err(error) =
+            uevent::emit_unchecked(dev.as_ref(), UeventAction::Bind, UeventVars::new())
+        {
+            ostd::warn!("cannot emit bind for {}: {error}", dev.name());
+        }
+
+        Ok(())
     }
 
     /// Completes a binding recorded in the driver's list, undoing it on error.
@@ -259,6 +282,7 @@ impl<B: Bus> BusHandle<B> {
             remove_link(driver.dir().as_ref(), dev.base().name());
             return Err(e);
         }
+
         if let Err(e) = driver.on_probe(dev) {
             driver::remove_driver_links(dev, driver);
             return Err(match e {
@@ -271,7 +295,9 @@ impl<B: Bus> BusHandle<B> {
             driver.on_release(dev);
             return Err(e);
         }
+
         dev.set_driver(driver.clone());
+
         Ok(())
     }
 
@@ -281,12 +307,14 @@ impl<B: Bus> BusHandle<B> {
         expected: Option<&Arc<DriverHandle<B>>>,
     ) -> Result<()> {
         let _guard = dev.bind_lock().lock();
+
         if let Some(expected) = expected
             && !dev.driver().is_some_and(|d| Arc::ptr_eq(&d, expected))
         {
             return Err(Error::NotBound);
         }
         let driver = dev.driver().ok_or(Error::NotBound)?;
+
         // Driver attribute callbacks have finished and cannot start
         // while we hold the binding lock.
         driver::remove_driver_links(dev, &driver);
@@ -294,6 +322,13 @@ impl<B: Bus> BusHandle<B> {
         driver.on_release(dev);
         dev.take_driver();
         driver.state().lock().forget_bound(dev);
+
+        if let Err(error) =
+            uevent::emit_unchecked(dev.as_ref(), UeventAction::Unbind, UeventVars::new())
+        {
+            ostd::warn!("cannot emit unbind for {}: {error}", dev.name());
+        }
+
         Ok(())
     }
 
@@ -355,6 +390,7 @@ impl<B: Bus> SubsystemOps for BusHandle<B> {
             .downcast_ref::<BusDevice<B>>()
             .expect("a bus device reports its own bus as its subsystem");
         let dev = dev.this();
+
         self.devices.lock().push(dev.clone());
         if self.autoprobe.load(Ordering::Relaxed) {
             // Automatic probing failure does not fail device registration.
@@ -368,6 +404,7 @@ impl<B: Bus> SubsystemOps for BusHandle<B> {
             .downcast_ref::<BusDevice<B>>()
             .expect("a bus device reports its own bus as its subsystem");
         let dev = dev.this();
+
         let was_present = {
             let mut devices = self.devices.lock();
             let before = devices.len();
@@ -394,6 +431,7 @@ struct BusDirOps<B: Bus> {
 impl<B: Bus> DirAttrOps for BusDirOps<B> {
     fn show(&self, name: &str, w: &mut dyn Write) -> Result<()> {
         let bus = self.bus.upgrade().ok_or(Error::NotFound)?;
+
         match name {
             "drivers_autoprobe" => {
                 writeln!(w, "{}", if bus.is_autoprobe_enabled() { 1 } else { 0 })?;
@@ -405,6 +443,7 @@ impl<B: Bus> DirAttrOps for BusDirOps<B> {
 
     fn store(&self, name: &str, value: &str) -> Result<()> {
         let bus = self.bus.upgrade().ok_or(Error::NotFound)?;
+
         match name {
             "drivers_autoprobe" => match value.trim() {
                 "0" => bus.set_autoprobe(false),
@@ -422,6 +461,7 @@ impl<B: Bus> DirAttrOps for BusDirOps<B> {
             }
             _ => return Err(Error::NotFound),
         }
+
         Ok(())
     }
 }

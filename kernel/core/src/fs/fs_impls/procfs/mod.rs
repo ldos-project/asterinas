@@ -11,6 +11,7 @@ use template::{
 use self::{
     cmdline::CmdLineFileOps,
     cpuinfo::CpuInfoFileOps,
+    devices::DevicesFileOps,
     loadavg::LoadAvgFileOps,
     meminfo::MemInfoFileOps,
     mounts::MountsSymOps,
@@ -42,6 +43,7 @@ use crate::{
 
 mod cmdline;
 mod cpuinfo;
+mod devices;
 mod filesystems;
 mod loadavg;
 mod meminfo;
@@ -157,6 +159,7 @@ impl RootDirOps {
     const STATIC_ENTRIES: &'static [StaticEntry] = &[
         ("cmdline", InodeType::File, CmdLineFileOps::new_inode),
         ("cpuinfo", InodeType::File, CpuInfoFileOps::new_inode),
+        ("devices", InodeType::File, DevicesFileOps::new_inode),
         (
             "filesystems",
             InodeType::File,
@@ -205,7 +208,7 @@ impl ProcDirOps for RootDirOps {
             return Ok(child);
         }
 
-        return_errno_with_message!(Errno::ENOENT, "the file does not exist");
+        Err(errno!(ENOENT, "the file does not exist"))
     }
 
     fn visit_entries_from_offset<'a, F>(&'a self, offset: usize, mut visit_fn: F) -> Result<()>

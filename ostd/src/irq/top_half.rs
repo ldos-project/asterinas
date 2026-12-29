@@ -51,9 +51,10 @@ impl IrqLine {
 
     /// Allocates a specific IRQ line.
     pub fn alloc_specific(irq_num: u8) -> Result<Self> {
+        let irq_index = irq_num.checked_sub(IRQ_NUM_MIN).ok_or(Error::InvalidArgs)?;
         get_or_init_allocator()
             .lock()
-            .alloc_specific((irq_num - IRQ_NUM_MIN) as usize)
+            .alloc_specific(irq_index as usize)
             .map(|id| Self::new(id as u8))
             .context(NotEnoughResourcesSnafu)
     }
@@ -177,12 +178,19 @@ struct CallbackHandle {
 
 impl Drop for CallbackHandle {
     fn drop(&mut self) {
-        let mut callbacks = INNERS[self.irq_index as usize].callbacks.write();
+        // Extract the drop of the removed callback out of the critical region to avoid deadlock.
+        // As the callback is given by an OSTD user,
+        // we cannot rule out the possibility that the callback closure owns an `IrqLine`.
+        // In this case, dropping the callback closure would need the same lock.
+        let removed = {
+            let mut callbacks = INNERS[self.irq_index as usize].callbacks.write();
 
-        let pos = callbacks
-            .iter()
-            .position(|element| core::ptr::from_ref(&**element).addr() == self.callback_addr);
-        let _ = callbacks.swap_remove(pos.unwrap());
+            let pos = callbacks
+                .iter()
+                .position(|element| core::ptr::from_ref(&**element).addr() == self.callback_addr);
+            callbacks.swap_remove(pos.unwrap())
+        };
+        drop(removed);
     }
 }
 

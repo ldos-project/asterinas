@@ -111,12 +111,14 @@ fn exit_internal(
 
     // Drop fields in `PosixThread`.
     drop_after!(posix_thread.file_table().lock().take());
+    drop_after!(posix_thread.fs.write().take());
     drop_after!(posix_thread.ns_proxy().lock().take());
 
     // Drop fields in `ThreadLocal`.
     drop_after!(thread_local.vmar().borrow_mut().take());
-    drop_after!(thread_local.borrow_file_table_mut().remove());
-    drop_after!(thread_local.borrow_ns_proxy_mut().remove());
+    drop_after!(thread_local.remove_file_table());
+    drop_after!(thread_local.remove_fs());
+    drop_after!(thread_local.remove_ns_proxy());
 
     if is_last_thread {
         exit_process(&posix_process);

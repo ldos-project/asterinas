@@ -2,9 +2,12 @@
 
 mod console;
 
+use core::mem::ManuallyDrop;
+
 use aster_framebuffer::mode::ConsoleMode;
 use console::VtModeType;
 pub(super) use console::{VtConsole, VtMode};
+use device_id::MajorId;
 use ostd::sync::{LocalIrqDisabled, WaitQueue};
 use spin::Once;
 
@@ -12,7 +15,7 @@ use crate::{
     device::{
         registry::char,
         tty::{
-            Tty,
+            Tty, TtyDriver,
             vt::{
                 MAX_CONSOLES, VtIndex,
                 c_types::{CVtState, ReleaseDisplayType},
@@ -135,14 +138,21 @@ impl VtManager {
 
         drop(state_lock);
 
-        self.vt_active_wq.pause_until(|| {
-            let state_lock = self.state.lock();
-            if state_lock.gens[target.to_zero_based()] != start_gen {
-                Some(())
-            } else {
-                None
-            }
-        })?;
+        self.vt_active_wq
+            .pause_until(|| {
+                let state_lock = self.state.lock();
+                if state_lock.gens[target.to_zero_based()] != start_gen {
+                    Some(())
+                } else {
+                    None
+                }
+            })
+            .map_err(|err| match err.error() {
+                // Linux interrupts VT_WAITACTIVE even when the handler has SA_RESTART.
+                // Reference: <https://elixir.bootlin.com/linux/v6.17/source/drivers/tty/vt/vt_ioctl.c#L230>.
+                Errno::ERESTARTSYS => errno!(EINTR, "VT wait was interrupted"),
+                _ => err,
+            })?;
 
         Ok(())
     }
@@ -253,14 +263,14 @@ impl VtManagerGuard<'_> {
         let vt_console = self.manager.vt(vt_index).driver().vt_console();
         let mode_type = vt_console.lock_inner().vt_mode().mode_type();
         if mode_type != VtModeType::Process {
-            return_errno_with_message!(Errno::EINVAL, "the VT is not in process mode");
+            return Err(errno!(EINVAL, "the VT is not in process mode"));
         }
 
         if vt_index != self.state.active {
             if reldisp_type == ReleaseDisplayType::AckAcquire {
                 return Ok(());
             } else {
-                return_errno_with_message!(Errno::EINVAL, "the VT is not active");
+                return Err(errno!(EINVAL, "the VT is not active"));
             }
         }
 
@@ -268,7 +278,7 @@ impl VtManagerGuard<'_> {
             if reldisp_type == ReleaseDisplayType::AckAcquire {
                 return Ok(());
             } else {
-                return_errno_with_message!(Errno::EINVAL, "no VT switch is pending");
+                return Err(errno!(EINVAL, "no VT switch is pending"));
             };
         };
 
@@ -313,7 +323,7 @@ impl VtManagerGuard<'_> {
     /// Reference: <https://elixir.bootlin.com/linux/v6.17/source/drivers/tty/vt/vt_ioctl.c#L629-L646>
     pub(super) fn disallocate_vt(&self, index: VtIndex) -> Result<()> {
         if self.is_busy(index) {
-            return_errno_with_message!(Errno::EBUSY, "the VT is busy");
+            return Err(errno!(EBUSY, "the VT is busy"));
         }
 
         if index.get() != 1
@@ -426,7 +436,7 @@ impl VtManagerGuard<'_> {
             || (active_console_mode == ConsoleMode::Graphics
                 && active_mode_type == VtModeType::Auto)
         {
-            return_errno_with_message!(Errno::EINVAL, "VT switching is rejected");
+            return Err(errno!(EINVAL, "VT switching is rejected"));
         }
 
         // Process-controlled VT: notify user space and do not complete switch here.
@@ -474,6 +484,12 @@ impl VtManagerGuard<'_> {
 pub(super) static VT_MANAGER: Once<VtManager> = Once::new();
 
 pub(super) fn init_in_first_process() -> Result<()> {
+    // The reservation is held for the lifetime of the kernel.
+    let _region = ManuallyDrop::new(char::acquire_region(
+        MajorId::new(VtDriver::DEVICE_MAJOR_ID as u16),
+        1..MAX_CONSOLES as u32 + 1,
+        "tty",
+    )?);
     let vtm = VtManager::new()?;
     VT_MANAGER.call_once(|| vtm);
     Ok(())

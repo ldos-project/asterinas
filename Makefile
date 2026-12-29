@@ -10,6 +10,7 @@ BOOT_PROTOCOL ?= multiboot2
 ENABLE_KVM ?= 1
 KVM_EXISTS = $(shell test -c /dev/kvm && echo 1 || echo 0)
 INTEL_TDX ?= 0
+ACCEPT_MEMORY_MODE ?= lazy
 MEM ?= 8G
 OVMF ?= on
 RELEASE ?= 0
@@ -275,8 +276,13 @@ KCMDARGS ?=
 CARGO_OSDK_BUILD_ARGS += $(foreach ARG, $(KCMDARGS), --kcmd-args="$(ARG)")
 
 ifeq ($(INTEL_TDX), 1)
+	ifeq ($(filter $(ACCEPT_MEMORY_MODE),lazy eager),)
+	$(error ACCEPT_MEMORY_MODE must be one of: lazy, eager)
+	endif
 BOOT_PROTOCOL = linux-efi-handover64
 CARGO_OSDK_COMMON_ARGS += --scheme tdx
+CARGO_OSDK_BUILD_ARGS += --kcmd-args="accept_memory=$(ACCEPT_MEMORY_MODE)"
+CARGO_OSDK_TEST_ARGS += --kcmd-args="accept_memory=$(ACCEPT_MEMORY_MODE)"
 endif
 
 ifneq (,$(filter multiboot pvh,$(BOOT_PROTOCOL)))

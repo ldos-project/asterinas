@@ -5,6 +5,7 @@ use alloc::vec;
 use crate::{
     Error,
     io::IoMem,
+    irq,
     mm::{
         CachePolicy, FallibleVmRead, FallibleVmWrite, FrameAllocOptions, PageFlags, PageProperty,
         UFrame, VmSpace,
@@ -17,8 +18,14 @@ use crate::{
 };
 
 mod io {
+<<<<<<< HEAD
     use core::assert_matches;
 
+||||||| 419483529
+=======
+    use ostd_pod::IntoBytes;
+
+>>>>>>> bc0ae69cd57f22dac61cdbff9eccc4a80cb26847
     use super::*;
 
     /// A dummy Pod struct for testing complex types.
@@ -225,14 +232,14 @@ mod io {
     /// Tests the `read_once` and `write_once` methods in Infallible mode.
     #[ktest]
     fn read_write_once_infallible() {
-        let mut buffer = [0u8; 8];
-        let mut writer_infallible = VmWriter::from(&mut buffer[..]);
+        let mut buffer = 0u64;
+        let mut writer_infallible = VmWriter::from(buffer.as_mut_bytes());
 
         let val: u64 = 0x1122334455667788;
         writer_infallible.write_once(&val).unwrap();
 
         // Reads back the value
-        let mut reader_infallible = VmReader::from(&buffer[..]);
+        let mut reader_infallible = VmReader::from(buffer.as_bytes());
 
         let read_val: u64 = reader_infallible.read_once().unwrap();
         assert_eq!(val, read_val);
@@ -362,35 +369,45 @@ mod io {
                 .unwrap()
         };
 
-        // Initially 0, expect 0 -> succeed and set to 100
-        let (val, ok) = cmpxchg(0, 100);
-        assert_eq!(val, 0);
-        assert!(ok);
+        for (a, b, c, d, e) in [
+            (0, 100, 200, 300, 400),
+            (0, u32::MAX, u32::MAX - 1, u32::MAX - 2, u32::MAX - 3),
+        ] {
+            // a -> b, succeed
+            let (val, ok) = cmpxchg(a, b);
+            assert_eq!(val, a);
+            assert!(ok);
 
-        // Now 100, expect 100 -> succeed and set to 200
-        let (val, ok) = cmpxchg(100, 200);
-        assert_eq!(val, 100);
-        assert!(ok);
+            // d -> e while memory is b, fail
+            let (val, ok) = cmpxchg(d, e);
+            assert_eq!(val, b);
+            assert!(!ok);
 
-        // Now 200, but we expect 300 -> fail, memory stays 200
-        let (val, ok) = cmpxchg(300, 400);
-        assert_eq!(val, 200);
-        assert!(!ok);
+            // b -> c, succeed
+            let (val, ok) = cmpxchg(b, c);
+            assert_eq!(val, b);
+            assert!(ok);
 
-        // Still 200, expect 200 -> succeed and set to 300
-        let (val, ok) = cmpxchg(200, 300);
-        assert_eq!(val, 200);
-        assert!(ok);
+            // d -> e while memory is c, fail
+            let (val, ok) = cmpxchg(d, e);
+            assert_eq!(val, c);
+            assert!(!ok);
 
-        // Now 300, expect 200 -> fail, memory stays 300
-        let (val, ok) = cmpxchg(200, 400);
-        assert_eq!(val, 300);
-        assert!(!ok);
+            // Check with raw reader
+            let mut reader = segment.reader().to_fallible();
+            assert_eq!(reader.atomic_load::<u32>().unwrap(), c);
+            assert_eq!(reader.read_val::<u32>().unwrap(), c);
 
-        // Final check with raw reader
-        let mut reader = segment.reader().to_fallible();
-        assert_eq!(reader.atomic_load::<u32>().unwrap(), 300);
-        assert_eq!(reader.read_val::<u32>().unwrap(), 300);
+            // c -> a, succeed
+            let (val, ok) = cmpxchg(c, a);
+            assert_eq!(val, c);
+            assert!(ok);
+
+            // c -> e while memory is a, fail
+            let (val, ok) = cmpxchg(c, e);
+            assert_eq!(val, a);
+            assert!(!ok);
+        }
     }
 
     /// Tests the `fill_zeros` method in Fallible mode.
@@ -655,14 +672,15 @@ mod vmspace {
     #[ktest]
     fn vmspace_activate() {
         let vmspace = Arc::new(VmSpace::new());
+        let irq_guard = irq::disable_local();
 
         // Activates the VmSpace.
-        vmspace.activate();
+        vmspace.activate(&irq_guard);
         assert_eq!(get_activated_vm_space(), Arc::as_ptr(&vmspace));
 
         // Deactivates the VmSpace.
         let vmspace2 = Arc::new(VmSpace::new());
-        vmspace2.activate();
+        vmspace2.activate(&irq_guard);
         assert_eq!(get_activated_vm_space(), Arc::as_ptr(&vmspace2));
     }
 
@@ -736,7 +754,7 @@ mod vmspace {
         assert!(writer_result.is_err());
 
         // Activates the VmSpace.
-        vmspace.activate();
+        vmspace.activate(&irq::disable_local());
 
         // Attempts to create a reader.
         let reader_result = vmspace.reader(0x4000, 0x1000);

@@ -21,7 +21,6 @@ pub(super) type BoundNetlinkRoute = BoundNetlink<RtnlMessage>;
 
 impl datagram_common::Bound for BoundNetlinkRoute {
     type Endpoint = NetlinkSocketAddr;
-    type SendOptions = NetlinkOptionSet;
 
     fn local_endpoint(&self) -> Self::Endpoint {
         self.handle.addr()
@@ -39,6 +38,14 @@ impl datagram_common::Bound for BoundNetlinkRoute {
         self.remote_addr = *endpoint;
     }
 
+    fn check_io_events(&self) -> IoEvents {
+        self.check_io_events_common()
+    }
+}
+
+impl datagram_common::SendRecv for BoundNetlinkRoute {
+    type SendOptions = NetlinkOptionSet;
+
     fn try_send(
         &self,
         reader: &mut dyn MultiRead,
@@ -53,10 +60,10 @@ impl datagram_common::Bound for BoundNetlinkRoute {
 
         // TODO: Further check whether other socket address can be supported.
         if *remote != NetlinkSocketAddr::new_unspecified() {
-            return_errno_with_message!(
-                Errno::ECONNREFUSED,
+            return Err(errno!(
+                ECONNREFUSED,
                 "sending netlink route messages to user space is not supported"
-            );
+            ));
         }
 
         let sum_lens = reader.sum_lens();
@@ -121,9 +128,5 @@ impl datagram_common::Bound for BoundNetlinkRoute {
             let output = RecvOutput::new_for_packet(flags, copied_len, response_len);
             Ok((should_dequeue, (output, remote)))
         })
-    }
-
-    fn check_io_events(&self) -> IoEvents {
-        self.check_io_events_common()
     }
 }

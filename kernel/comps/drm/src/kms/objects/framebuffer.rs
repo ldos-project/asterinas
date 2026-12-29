@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: MPL-2.0
 
-use alloc::sync::Arc;
+use alloc::sync::{Arc, Weak};
 use core::fmt::Debug;
 
 use aster_core::prelude::*;
+use ostd::sync::Mutex;
 
 use crate::{
     gem::object::DrmGemObject,
-    kms::{objects::KmsObjectId, pixel_format::DrmPixelFormat},
+    kms::{
+        objects::{KmsDynamicObjects, KmsObjectId, OwnedKmsObjectId},
+        pixel_format::DrmPixelFormat,
+    },
     utils::DrmSize,
 };
 
@@ -19,7 +23,7 @@ use crate::{
 // TODO: Support framebuffers backed by multiple planes.
 #[derive(Debug)]
 pub struct DrmFramebuffer {
-    id: KmsObjectId,
+    id: OwnedKmsObjectId,
     size: DrmSize,
     pixel_format: DrmPixelFormat,
     #[expect(dead_code)]
@@ -29,13 +33,14 @@ pub struct DrmFramebuffer {
     #[expect(dead_code)]
     modifier: u64,
     gem_object: Arc<DrmGemObject>,
+    dynamic_objects: Weak<Mutex<KmsDynamicObjects>>,
 }
 
 impl DrmFramebuffer {
     /// Creates a single-plane framebuffer over the supplied GEM object.
     #[expect(clippy::too_many_arguments)]
     pub(crate) fn new(
-        id: KmsObjectId,
+        id: OwnedKmsObjectId,
         size: DrmSize,
         pixel_format: DrmPixelFormat,
         flags: DrmFramebufferFlags,
@@ -43,41 +48,32 @@ impl DrmFramebuffer {
         offset: u32,
         modifier: u64,
         gem_object: Arc<DrmGemObject>,
+        dynamic_objects: &Arc<Mutex<KmsDynamicObjects>>,
     ) -> Result<Self> {
         if size.is_empty() {
-            return_errno_with_message!(Errno::EINVAL, "the DRM framebuffer size must not be empty");
+            return Err(errno!(EINVAL, "the DRM framebuffer size must not be empty"));
         }
 
         // Calculate the minimum GEM object size needed to contain the framebuffer,
         // including its initial offset, row strides, and the last row of pixels.
         let row_size = (size.width() as usize)
             .checked_mul(pixel_format.bytes_per_pixel())
-            .ok_or_else(|| {
-                Error::with_message(
-                    Errno::EINVAL,
-                    "the DRM framebuffer row size overflows usize",
-                )
-            })?;
+            .ok_or_else(|| errno!(EINVAL, "the DRM framebuffer row size overflows usize",))?;
         if (pitch as usize) < row_size {
-            return_errno_with_message!(
-                Errno::EINVAL,
+            return Err(errno!(
+                EINVAL,
                 "the DRM framebuffer pitch is smaller than one pixel row"
-            );
+            ));
         }
 
         let required_size = ((size.height() - 1) as usize)
             .checked_mul(pitch as usize)
             .and_then(|size| size.checked_add(offset as usize))
             .and_then(|size| size.checked_add(row_size))
-            .ok_or_else(|| {
-                Error::with_message(
-                    Errno::EINVAL,
-                    "the DRM framebuffer required size overflows usize",
-                )
-            })?;
+            .ok_or_else(|| errno!(EINVAL, "the DRM framebuffer required size overflows usize",))?;
 
         if required_size > gem_object.size() {
-            return_errno_with_message!(Errno::EINVAL, "the DRM framebuffer exceeds its GEM object");
+            return Err(errno!(EINVAL, "the DRM framebuffer exceeds its GEM object"));
         }
 
         Ok(Self {
@@ -89,11 +85,12 @@ impl DrmFramebuffer {
             offset,
             modifier,
             gem_object,
+            dynamic_objects: Arc::downgrade(dynamic_objects),
         })
     }
 
     pub(crate) fn id(&self) -> KmsObjectId {
-        self.id
+        self.id.value()
     }
 
     pub fn size(&self) -> DrmSize {
@@ -114,6 +111,14 @@ impl DrmFramebuffer {
 
     pub fn gem_object(&self) -> &DrmGemObject {
         &self.gem_object
+    }
+}
+
+impl Drop for DrmFramebuffer {
+    fn drop(&mut self) {
+        if let Some(dynamic_objects) = self.dynamic_objects.upgrade() {
+            dynamic_objects.lock().remove_framebuffer(self.id());
+        }
     }
 }
 

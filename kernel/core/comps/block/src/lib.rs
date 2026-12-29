@@ -40,6 +40,7 @@ macro_rules! __log_prefix {
 }
 
 pub mod bio;
+mod completion;
 mod device_id;
 pub mod id;
 mod impl_block_device;
@@ -58,7 +59,7 @@ use self::{
     prelude::*,
 };
 pub use self::{
-    device_id::{MAX_MAJOR, MajorIdOwner, acquire_major, allocate_major},
+    device_id::{MAX_MAJOR, MajorIdOwner, acquire_major, allocate_major, major_devices},
     partition::PartitionManager,
 };
 use crate::bio::Bio;
@@ -236,6 +237,7 @@ static DEVICE_REGISTRY: Mutex<BTreeMap<u32, Arc<dyn BlockDevice>>> = Mutex::new(
 #[init_component]
 fn init() -> Result<(), ComponentInitError> {
     device_id::init();
+    completion::init();
 
     Ok(())
 }

@@ -63,6 +63,13 @@ impl ProcFileOps for MemInfoFileOps {
         writeln!(printer, "AnonHugePages:	{} kB", anon_hugepages)?;
         writeln!(printer, "Hugepagesize:	{} kB", hugepage_size)?;
 
+        #[cfg(feature = "cvm_guest")]
+        writeln!(
+            printer,
+            "Unaccepted:\t{} kB",
+            ostd::mm::frame::load_total_unaccepted_bytes() / 1024
+        )?;
+
         Ok(printer.bytes_written())
     }
 }
