@@ -112,7 +112,7 @@ pub(crate) fn test_produce_weak_observe<T: OQueue<TestMessage>>(oqueue: Arc<T>) 
 
     let test_message_2 = TestMessage { x: 43 };
 
-    producer.produce(Clone::clone(&test_message_2));
+    producer.produce(test_message_2);
     assert_eq!(consumer.consume(), test_message_2);
 
     let recent_cursor = weak_observer.recent_cursor();

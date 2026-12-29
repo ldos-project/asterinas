@@ -71,7 +71,7 @@ run_check_osdk() {
     echo "Checking osdk"
     (
         cd "$PROJECT_ROOT/osdk"
-        RUSTFLAGS="-Dwarnings" cargo clippy --all-targets --no-deps "$@"
+        cargo clippy --all-targets --no-deps "$@"
     )
 }
 
@@ -85,8 +85,8 @@ run_workspace_clippy() {
     echo "Checking default workspace members"
     (
         cd "$PROJECT_ROOT"
-        RUSTFLAGS="-Dwarnings" cargo osdk clippy -- --no-deps "$@"
-        RUSTFLAGS="-Dwarnings" cargo osdk clippy --ktests -- --no-deps "$@"
+        cargo osdk clippy -- --no-deps "$@"
+        cargo osdk clippy --ktests -- --no-deps "$@"
         run_udeps cargo osdk udeps
     )
 
@@ -106,7 +106,7 @@ run_workspace_clippy() {
         echo "Checking non-default workspace members"
         (
             cd "$PROJECT_ROOT"
-            RUSTFLAGS="-Dwarnings" cargo clippy "${filtered_non_default_package_args[@]}" --all-targets --no-deps "$@"
+            cargo clippy "${filtered_non_default_package_args[@]}" --all-targets --no-deps "$@"
             run_udeps cargo udeps "${filtered_non_default_package_args[@]}"
         )
     fi
@@ -117,8 +117,8 @@ run_workspace_clippy() {
         echo "Checking ${LINUX_BZIMAGE_SETUP_DIR}"
         (
             cd "$PROJECT_ROOT/$LINUX_BZIMAGE_SETUP_DIR"
-            RUSTFLAGS="-Dwarnings" cargo osdk clippy -- --no-deps "$@"
-            RUSTFLAGS="-Dwarnings" cargo osdk clippy --ktests -- --no-deps "$@"
+            cargo osdk clippy -- --no-deps "$@"
+            cargo osdk clippy --ktests -- --no-deps "$@"
             run_udeps cargo osdk udeps
         )
     fi
@@ -127,6 +127,12 @@ run_workspace_clippy() {
 main() {
     local mode="${1:-}"
     shift
+
+    export RUSTFLAGS="-Dwarnings" CARGO_BUILD_WARNINGS=deny
+    # Baseline builds compile out Mariposa dependencies that Cargo reports as unused.
+    if [[ "${BASELINE_ASTERINAS:-0}" = "1" && "$mode" = "workspace" ]]; then
+        export CARGO_BUILD_WARNINGS=warn
+    fi
 
     case "$mode" in
         -h|--help)

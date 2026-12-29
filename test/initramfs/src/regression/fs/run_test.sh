@@ -179,6 +179,10 @@ TEST_TMPDIR=/ext2 ./name_max/name_max
 
 ./sync/sync
 
+if [ "$(uname -m)" = "x86_64" ]; then
+    ./sysfs/device/run_test.sh
+fi
+
 ./tmpfile/tmpfile
 
 ./utimensat/utimensat

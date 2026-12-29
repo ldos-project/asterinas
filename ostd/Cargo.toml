@@ -39,6 +39,8 @@ zerocopy.workspace = true
 hashbrown.workspace = true
 
 slotmap.workspace = true
+
+[target.'cfg(all(ktest, not(baseline_asterinas)))'.dependencies]
 static_assertions.workspace = true
 
 # The targets are chosen to prevent the generated machine code from using any

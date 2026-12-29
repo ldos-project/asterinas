@@ -166,8 +166,8 @@ ostd = { path = "ostd", version = "0.19.0" }
 # Crates under ostd/libs
 align_ext = { path = "ostd/libs/align_ext", version = "0.1.0" }
 id-alloc = { path = "ostd/libs/id-alloc", version = "0.1.0" }
-int-to-c-enum = { path = "ostd/libs/int-to-c-enum", version = "0.1.0" }
-int-to-c-enum-derive = { path = "ostd/libs/int-to-c-enum/derive", version = "0.1.0" }
+int-to-c-enum = { path = "ostd/libs/int-to-c-enum", version = "0.2.0" }
+int-to-c-enum-derive = { path = "ostd/libs/int-to-c-enum/derive", version = "0.2.0" }
 linux-boot-params = { path = "ostd/libs/linux-bzimage/boot-params", version = "0.19.0" }
 ostd-macros = { path = "ostd/libs/ostd-macros", version = "0.19.0" }
 ostd-pod = { path = "ostd/libs/ostd-pod", version = "0.4.0" }
@@ -191,7 +191,6 @@ aster-device = { path = "kernel/core/comps/device" }
 aster-framebuffer = { path = "kernel/core/comps/framebuffer" }
 aster-input = { path = "kernel/core/comps/input" }
 aster-logger = { path = "kernel/core/comps/logger" }
-aster-mlsdisk = { path = "kernel/core/comps/mlsdisk" }
 aster-network = { path = "kernel/core/comps/network" }
 aster-nvme = { path = "kernel/core/comps/nvme" }
 aster-pci = { path = "kernel/core/comps/pci" }
@@ -234,11 +233,11 @@ osdk-heap-allocator = { path = "osdk/deps/heap-allocator" }
 
 # External dependencies only for unsafe crates (i.e., crates under ostd directory)
 acpi = "=5.2.0" # This upstream often bump minor versions with API changes
-bit_field = "0.10.1"
+bit_field = "0.10.4"
 gimli = { version = "0.28", default-features = false, features = ["read-core"] }
 minicbor = { version = "2.2", default-features = false, features = ["derive", "alloc"] }
 minicbor-serde = { version = "0.6", default-features = false }
-minicov = "=0.3.8" # This upstream may use an LLVM version which is incompatible with the one used by the Rust toolchain.
+minicov = "=0.3.9" # This upstream may use an LLVM version which is incompatible with the one used by the Rust toolchain.
 multiboot2 = "0.24.0"
 num-traits = { version = "0.2", default-features = false }
 sbi-rt = "0.0.3"
@@ -263,6 +262,9 @@ hashbrown = { version = "0.14.3", features = ["serde"]  }
 inventory = "0.3.24"
 itertools = "0.10.5"
 lending-iterator = "0.1.7"
+# Pin nougat because lending-iterator is broken by the next version, but doesn't have the pin yet.
+nougat = "=0.2.4"
+nougat-proc_macros = "=0.2.4"
 lru = "0.16.3"
 owo-colors = "4.2.2"
 paste = "1.0.15"
@@ -284,12 +286,10 @@ tinyvec = "1.11.0"
 # External dependencies for both safe and unsafe crates
 bitflags = { version = "2.13", features = ["serde"] }
 bitvec = { version = "1.0.1", default-features = false, features = ["alloc"] }
-cfg-if = "1.0"
 crc32fast = "1.4"
 fdt = { version = "0.1.5", features = ["pretty-printing"] }
 inherit-methods-macro = { git = "https://github.com/ldos-project/inherit-methods-macro", rev = "98f7e3e", version = "0.1.0" }
 intrusive-collections = { version = "0.9.6", features = ["nightly"] }
-libflate = { version = "2.3.0", default-features = false }
 log = "0.4"
 loongArch64 = "0.2.5"
 miniz_oxide = { version = "0.8.9", default-features = false, features = ["with-alloc"] }
@@ -298,7 +298,7 @@ riscv = { version = "0.15.0", features = ["s-mode"] }
 snafu = { version = "0.8", default-features = false, features = ["alloc", "rust_1_81"] }
 spin = "0.9.4"
 tdx-guest = "0.5.0"
-unwinding = { version = "=0.2.10", default-features = false, features = ["hide-trace", "panic", "personality", "unwinder"] }
+unwinding = { version = "0.2.11", default-features = false, features = ["hide-trace", "panic", "personality", "unwinder"] }
 x86_64 = "0.15.5"
 xmas-elf = "0.10.0"
 # Note: when updating the zerocopy version,

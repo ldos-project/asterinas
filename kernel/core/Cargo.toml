@@ -45,6 +45,9 @@ io-util.workspace = true
 jhash.workspace = true
 keyable-arc.workspace = true
 lending-iterator.workspace = true
+# Pin nougat because lending-iterator is broken by the next version, but doesn't have the pin yet.
+nougat.workspace = true
+nougat-proc_macros.workspace = true
 logo-ascii-art.workspace = true
 lru.workspace = true
 mariposa_benchmark.workspace = true

@@ -184,6 +184,8 @@ dependencies = [
  "mariposa_data_capture",
  "minicbor-serde",
  "miniz_oxide",
+ "nougat",
+ "nougat-proc_macros",
  "osdk-frame-allocator",
  "osdk-heap-allocator",
  "ostd",
@@ -315,6 +317,8 @@ dependencies = [
  "lending-iterator",
  "lru",
  "mariposa-fpu",
+ "nougat",
+ "nougat-proc_macros",
  "ostd",
  "ostd-pod",
  "postcard",
@@ -338,6 +342,7 @@ name = "aster-nvme"
 version = "0.1.0"
 dependencies = [
  "aster-block",
+ "aster-device",
  "aster-pci",
  "aster-util",
  "component",
@@ -354,6 +359,7 @@ name = "aster-pci"
 version = "0.1.0"
 dependencies = [
  "align_ext",
+ "aster-device",
  "bitflags 2.13.0",
  "component",
  "fdt",
@@ -487,6 +493,7 @@ dependencies = [
  "aster-block",
  "aster-cmdline",
  "aster-console",
+ "aster-device",
  "aster-fuse",
  "aster-input",
  "aster-network",
@@ -551,9 +558,9 @@ checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
 name = "bit_field"
-version = "0.10.3"
+version = "0.10.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1e4b40c7323adcfc0a41c4b88143ed58346ff65a288fc144329c5c45e05d70c6"
+checksum = "cb2907cc03d08cdb1c6724ad0670ce67c4a71e1c45a6d7635224011714cfc4b1"
 
 [[package]]
 name = "bitflags"
@@ -643,7 +650,6 @@ version = "0.1.0"
 dependencies = [
  "component-macro",
  "inventory",
- "json",
  "log",
 ]
 
@@ -692,6 +698,8 @@ version = "0.1.0"
 dependencies = [
  "int-to-c-enum",
  "lending-iterator",
+ "nougat",
+ "nougat-proc_macros",
 ]
 
 [[package]]
@@ -1106,14 +1114,14 @@ dependencies = [
 
 [[package]]
 name = "int-to-c-enum"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "int-to-c-enum-derive",
 ]
 
 [[package]]
 name = "int-to-c-enum-derive"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1409,9 +1417,9 @@ dependencies = [
 
 [[package]]
 name = "minicov"
-version = "0.3.8"
+version = "0.3.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4869b6a491569605d66d3952bcdf03df789e5b536e5f0cf7758a7f08a55ae24d"
+checksum = "c3aa3aa12b448ac225b3102217d1ac5cc717908f02722926524b0599c933c7a0"
 dependencies = [
  "cc",
  "walkdir",
@@ -2270,9 +2278,9 @@ dependencies = [
 
 [[package]]
 name = "unwinding"
-version = "0.2.10"
+version = "0.2.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4b134ada16dda9e435abe2a6d76a01d497bc60707357845a15f9b0ed42dc88ce"
+checksum = "1e0dce4e27cc4259aa7b80bd2fbf724c383ff46d054a165ba453fce1ead3f6ba"
 dependencies = [
  "gimli 0.34.0",
 ]
