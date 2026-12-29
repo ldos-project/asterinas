@@ -262,6 +262,9 @@ hashbrown = { version = "0.14.3", features = ["serde"]  }
 inventory = "0.3.24"
 itertools = "0.10.5"
 lending-iterator = "0.1.7"
+# Pin nougat because lending-iterator is broken by the next version, but doesn't have the pin yet.
+nougat = "=0.2.4"
+nougat-proc_macros = "=0.2.4"
 lru = "0.16.3"
 owo-colors = "4.2.2"
 paste = "1.0.15"

@@ -184,6 +184,8 @@ dependencies = [
  "mariposa_data_capture",
  "minicbor-serde",
  "miniz_oxide",
+ "nougat",
+ "nougat-proc_macros",
  "osdk-frame-allocator",
  "osdk-heap-allocator",
  "ostd",
@@ -315,6 +317,8 @@ dependencies = [
  "lending-iterator",
  "lru",
  "mariposa-fpu",
+ "nougat",
+ "nougat-proc_macros",
  "ostd",
  "ostd-pod",
  "postcard",
@@ -694,6 +698,8 @@ version = "0.1.0"
 dependencies = [
  "int-to-c-enum",
  "lending-iterator",
+ "nougat",
+ "nougat-proc_macros",
 ]
 
 [[package]]
