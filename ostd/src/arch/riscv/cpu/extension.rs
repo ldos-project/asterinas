@@ -5,23 +5,15 @@
 use bitflags::bitflags;
 use spin::Once;
 
-use crate::arch::boot::DEVICE_TREE;
+use crate::arch::boot::smp::usable_harts;
 
 /// Detects available RISC-V ISA extensions.
 pub(in crate::arch) fn init() {
     let mut global_isa_extensions = IsaExtensions::all();
 
-    let device_tree = DEVICE_TREE.get().expect("Device tree not initialized");
     let mut cpu_count = 0;
 
-    for cpu in device_tree.cpus() {
-        // FIXME: We should find a robust method to identify the management
-        // harts. Here we simply skip those harts without MMU, which is supposed
-        // to work in most cases.
-        if cpu.property("mmu-type").is_none() {
-            continue;
-        }
-
+    for cpu in usable_harts() {
         cpu_count += 1;
 
         let cpu_isa_extensions = if let Some(isa_extensions) = cpu.property("riscv,isa-extensions")
@@ -228,6 +220,13 @@ define_isa_extensions! {
     ZVFBFWMA    = 96, "zvfbfwma",    "Vector BF16 widening mul-add";
     ZAAMO       = 97, "zaamo",       "Atomic memory operations";
     ZALRSC      = 98, "zalrsc",      "Load-reserved/store-conditional";
+    ZICBOP		= 99, "zicbop",      "Cache block prefetch operations";
+    SVRSW60T59B	= 100,"svrsw60t59b", "PTE reserved-for-software bits 60:59";
+    ZALASR		= 101,"zalasr",      "Atomic load-acquire and store-release instructions";
+    ZILSD		= 102,"zilsd",       "Load/store pair instructions for RV32";
+    ZCLSD		= 103,"zclsd",       "Compressed load/store pair instructions for RV32";
+    ZICFILP		= 104,"zicfilp",     "Control-flow integrity forward-edge landing pad protection";
+    ZICFISS		= 105,"zicfiss",     "Control-flow integrity backward-edge shadow stack protection";
 }
 
 #[cfg(ktest)]

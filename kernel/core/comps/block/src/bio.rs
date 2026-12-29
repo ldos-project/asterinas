@@ -8,6 +8,7 @@ use aster_time::read_monotonic_time;
 use aster_util::mem_obj_slice::Slice;
 use dma_pool::{DmaArenaPool, DmaBuffer};
 use int_to_c_enum::TryFromInt;
+use intrusive_collections::{LinkedListLink, intrusive_adapter};
 use io_util::{
     IoError,
     batch::{IoBatch, IoCompletion},
@@ -17,6 +18,7 @@ use ostd::orpc::oqueue::{OQueueError, RefProducer};
 use ostd::{
     Error,
     error::{AccessDeniedSnafu, NotEnoughResourcesSnafu},
+    irq,
     mm::{
         HasSize, Infallible, USegment, VmReader, VmWriter,
         dma::{DmaStream, FromAndToDevice},
@@ -155,22 +157,28 @@ impl Bio {
         let waiter_metadata = metadata.clone();
         // Those empty fields will be set just before in the block_device.enqueue function in the prepare_enqueue function.
         let submitted_bio = SubmittedBio {
-            metadata,
-            sid_offset: 0,
-            complete_fn,
-            segments,
-            #[cfg(not(baseline_asterinas))]
-            reply_handle: None,
-            #[cfg(not(baseline_asterinas))]
-            submission_time: None,
-            #[cfg(not(baseline_asterinas))]
-            device_id: Some(block_device.id().to_raw()),
-            #[cfg(not(baseline_asterinas))]
-            num_pages: None,
-            #[cfg(not(baseline_asterinas))]
-            outstanding_pages: None,
-            #[cfg(not(baseline_asterinas))]
-            outstanding_requests: None,
+            // Allocate before handing the BIO to the driver so that completion
+            // can link this node into the softirq queue without allocating.
+            inner: Box::new(SubmittedBioInner {
+                metadata,
+                sid_offset: 0,
+                complete_fn,
+                segments,
+                #[cfg(not(baseline_asterinas))]
+                reply_handle: None,
+                #[cfg(not(baseline_asterinas))]
+                submission_time: None,
+                #[cfg(not(baseline_asterinas))]
+                device_id: Some(block_device.id().to_raw()),
+                #[cfg(not(baseline_asterinas))]
+                num_pages: None,
+                #[cfg(not(baseline_asterinas))]
+                outstanding_pages: None,
+                #[cfg(not(baseline_asterinas))]
+                outstanding_requests: None,
+                completion_link: LinkedListLink::new(),
+                completion_status: BioStatus::Submit,
+            }),
         };
         if let Err(e) = block_device.enqueue(submitted_bio) {
             // Fail to submit, revert the status.
@@ -256,6 +264,11 @@ impl From<BioEnqueueError> for Error {
 /// The request queue of a block device only accepts `SubmittedBio`s into the queue.
 #[derive(Element)]
 pub struct SubmittedBio {
+    inner: Box<SubmittedBioInner>,
+}
+
+/// The uniquely owned request and its intrusive completion queue link.
+pub(super) struct SubmittedBioInner {
     metadata: Arc<BioMetadata>,
     sid_offset: u64,
     complete_fn: Option<BioCompleteFn>,
@@ -278,27 +291,35 @@ pub struct SubmittedBio {
 
     #[cfg(not(baseline_asterinas))]
     outstanding_requests: Option<u32>,
+    completion_link: LinkedListLink,
+    /// The driver-reported status, kept separate from the published status
+    /// until the completion callback has returned.
+    completion_status: BioStatus,
 }
+
+intrusive_adapter!(pub(super) BioCompletionAdapter = Box<SubmittedBioInner>: SubmittedBioInner {
+    completion_link: LinkedListLink
+});
 
 impl SubmittedBio {
     /// Returns the type.
     pub fn type_(&self) -> BioType {
-        self.metadata.type_()
+        self.inner.metadata.type_()
     }
 
     /// Returns the range of target sectors on the device.
     pub fn sid_range(&self) -> &Range<Sid> {
-        self.metadata.sid_range()
+        self.inner.metadata.sid_range()
     }
 
     /// Returns the offset of the first sector ID.
     pub fn sid_offset(&self) -> u64 {
-        self.sid_offset
+        self.inner.sid_offset
     }
 
     /// Sets the offset of the first sector ID.
     pub fn set_sid_offset(&mut self, offset: u64) {
-        self.sid_offset = offset;
+        self.inner.sid_offset = offset;
     }
 
     /// Returns the number of 4KB pages if it has already been computed.
@@ -308,7 +329,7 @@ impl SubmittedBio {
     /// The caller asserts availability where that is known.
     #[cfg(not(baseline_asterinas))]
     pub fn get_num_pages(&self) -> Option<u32> {
-        self.num_pages
+        self.inner.num_pages
     }
 
     /// Returns the number of 4KB pages covered by this bio's sector range.
@@ -316,34 +337,58 @@ impl SubmittedBio {
     #[cfg(not(baseline_asterinas))]
     pub fn num_pages(&mut self) -> u32 {
         let sectors = self.sid_range().end.to_raw() - self.sid_range().start.to_raw();
-        *self.num_pages.get_or_insert_with(|| {
+        *self.inner.num_pages.get_or_insert_with(|| {
             sectors.div_ceil(8) as u32 // each page has 8 sectors
         })
     }
 
     /// Returns the slice to the memory segments.
     pub fn segments(&self) -> &[BioSegment] {
-        &self.segments
+        &self.inner.segments
     }
 
     /// Returns the status.
     pub fn status(&self) -> BioStatus {
-        self.metadata.status()
+        self.inner.metadata.status()
     }
 
     /// Completes the `Bio` by consuming `self`, releasing the segments, invoking
     /// the callback function, and publishing the final status.
     ///
+    /// Completion is deferred to the block softirq when called at interrupt
+    /// level `L1` or `L2`. At `L0`, completion runs inline, including during
+    /// softirq processing when bottom halves are re-enabled in task context
+    /// or when the softirq daemon runs callbacks.
+    ///
     /// The final status becomes visible only after the callback returns.
     ///
     /// When the driver finishes the request for this `Bio`, it will call this method.
-    pub fn complete(self, status: BioStatus) {
+    pub fn complete(mut self, status: BioStatus) {
         assert!(status != BioStatus::Init && status != BioStatus::Submit);
+        self.inner.completion_status = status;
 
+        if irq::InterruptLevel::current().is_task_context() {
+            // Synchronous in-task completions can still make forward progress
+            // without a later IRQ.
+            self.inner.complete_now();
+        } else {
+            crate::completion::enqueue(self);
+        }
+    }
+
+    /// Consumes this handle and returns its preallocated completion node.
+    pub(super) fn into_inner(self) -> Box<SubmittedBioInner> {
+        self.inner
+    }
+}
+
+impl SubmittedBioInner {
+    pub(super) fn complete_now(self) {
         let Self {
             metadata,
             complete_fn,
             segments,
+            completion_status: status,
             ..
         } = self;
 
@@ -363,10 +408,12 @@ impl SubmittedBio {
 
         metadata.wait_queue.wake_all();
     }
+}
 
+impl SubmittedBio {
     #[cfg(not(baseline_asterinas))]
     pub fn submission_time(&self) -> Option<Duration> {
-        self.submission_time
+        self.inner.submission_time
     }
 
     /// Argument:
@@ -379,24 +426,26 @@ impl SubmittedBio {
         outstanding_pages: u32,
         outstanding_requests: u32,
     ) {
-        self.reply_handle = Some(reply_handle);
-        self.submission_time = Some(read_monotonic_time());
+        self.inner.reply_handle = Some(reply_handle);
+        self.inner.submission_time = Some(read_monotonic_time());
         self.num_pages(); // set the num_pages field
-        self.outstanding_pages = Some(outstanding_pages + self.num_pages.unwrap()); // accumulate the number of outstanding pages
-        self.outstanding_requests = Some(outstanding_requests);
+        self.inner.outstanding_pages = Some(outstanding_pages + self.inner.num_pages.unwrap()); // accumulate the number of outstanding pages
+        self.inner.outstanding_requests = Some(outstanding_requests);
     }
 
     #[cfg(not(baseline_asterinas))]
     pub fn report_statistics(&self) {
-        self.reply_handle
+        self.inner
+            .reply_handle
             .as_ref()
             .unwrap()
             .try_produce_ref(&BlockDeviceCompletionStats {
-                latency: read_monotonic_time().saturating_sub(self.submission_time.unwrap()),
-                outstanding_pages: self.outstanding_pages.unwrap_or(u32::MAX),
-                queue_len: self.outstanding_requests.unwrap_or(u32::MAX),
-                request_size_pages: self.num_pages.unwrap_or(u32::MAX),
+                latency: read_monotonic_time().saturating_sub(self.inner.submission_time.unwrap()),
+                outstanding_pages: self.inner.outstanding_pages.unwrap_or(u32::MAX),
+                queue_len: self.inner.outstanding_requests.unwrap_or(u32::MAX),
+                request_size_pages: self.inner.num_pages.unwrap_or(u32::MAX),
                 device_id: self
+                    .inner
                     .device_id
                     .expect("device_id of this Bio request is not set."),
             });
@@ -406,9 +455,9 @@ impl SubmittedBio {
 impl Debug for SubmittedBio {
     fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         f.debug_struct("SubmittedBio")
-            .field("metadata", &self.metadata)
-            .field("sid_offset", &self.sid_offset)
-            .field("segments", &self.segments)
+            .field("metadata", &self.inner.metadata)
+            .field("sid_offset", &self.inner.sid_offset)
+            .field("segments", &self.inner.segments)
             .finish()
     }
 }

@@ -21,11 +21,11 @@ and a list is joined with commas:
 loglevel = "warn"         # loglevel=warn
 
 [data_capture]
-device = "vdg"            # data_capture.device=vdg
+device = "vdh"            # data_capture.device=vdh
 sync_period = 1000        # data_capture.sync_period=1000
 
 [raid]
-members = ["vdd", "vde"]  # raid.members=vdd,vde
+members = ["vde", "vdf"]  # raid.members=vde,vdf
 ```
 
 By convention, every kernel policy,
@@ -36,7 +36,7 @@ For example:
 
 ```toml
 [raid]
-members = ["vdd", "vde", "vdf"]
+members = ["vde", "vdf", "vdg"]
 selection = "userspace"
 ```
 
@@ -95,6 +95,7 @@ root=/dev/vda2 rootfstype=ext2
 
 Valid values:
 - `ext2`
+- `ext4`
 
 ### `ro`
 
@@ -257,6 +258,15 @@ Notes:
 - If omitted, the default is `8` (`debug`). Invalid values are ignored.
 - Use `warn` for normal operation, `info`/`debug` when troubleshooting,
   and `error` or lower for a quieter console.
+
+### `accept_memory`
+
+Select the TDX private-memory acceptance policy.
+This parameter is supported on x86-64 with `cvm_guest` enabled.
+
+Valid values:
+- `lazy` (default): accept memory when allocations require it.
+- `eager`: accept all memory during boot.
 
 ## Asterinas-specific
 

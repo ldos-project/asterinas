@@ -15,7 +15,9 @@ ldosproject/osdk -> ldosproject/nix -> ldosproject/asterinas
 ```
 
 `ldosproject/osdk` contains tools for building OSDK itself and developing
-OSDK-based kernels. The later images add, respectively, Nix tooling and cached
+OSDK-based kernels, including Nix (with flakes enabled, without channels) and
+the QEMU built from the flake.
+The later images add, respectively, Nix tooling and cached
 Nix packages (`ldosproject/nix`), and Asterinas kernel-specific development
 tools (`ldosproject/asterinas`).
 

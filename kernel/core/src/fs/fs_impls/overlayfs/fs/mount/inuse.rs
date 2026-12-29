@@ -45,7 +45,7 @@ pub(in super::super) struct Uuid(u64);
 impl Uuid {
     fn try_new(value: u64) -> Result<Self> {
         if value == 0 {
-            return_errno_with_message!(Errno::EINVAL, "the overlay uuid must be non-zero");
+            return Err(errno!(EINVAL, "the overlay uuid must be non-zero"));
         }
         Ok(Self(value))
     }
@@ -81,11 +81,11 @@ impl OverlayInuseSlot {
     /// Claims this slot for a non-zero owner token.
     fn try_claim(&self, token: u64) -> Result<()> {
         if token == 0 {
-            return_errno_with_message!(Errno::EINVAL, "the overlay inuse token must be non-zero");
+            return Err(errno!(EINVAL, "the overlay inuse token must be non-zero"));
         }
         self.owner_token
             .compare_exchange(0, token, Ordering::Acquire, Ordering::Relaxed)
-            .map_err(|_| Error::with_message(Errno::EBUSY, "the inode is already in use"))?;
+            .map_err(|_| errno!(EBUSY, "the inode is already in use"))?;
         Ok(())
     }
 
@@ -149,16 +149,16 @@ impl UpperWorkdirInuse {
     /// Validates the workdir/upper pair: one underlying filesystem, one mount, distinct roots.
     pub(super) fn validate_pair(upper: &Path, workdir: &Path) -> Result<()> {
         if upper.metadata()?.container_dev_id != workdir.metadata()?.container_dev_id {
-            return_errno_with_message!(
-                Errno::EINVAL,
+            return Err(errno!(
+                EINVAL,
                 "workdir and upperdir must be on the same underlying filesystem"
-            );
+            ));
         }
         if !Arc::ptr_eq(upper.mount_node(), workdir.mount_node()) {
-            return_errno_with_message!(
-                Errno::EINVAL,
+            return Err(errno!(
+                EINVAL,
                 "workdir and upperdir must reside under the same mount"
-            );
+            ));
         }
         ensure_distinct_non_overlapping(upper.dentry(), workdir.dentry())
     }
@@ -231,9 +231,9 @@ impl UpperWorkdirInuse {
     /// Prepares this mount's private staging workspace inside the workdir.
     ///
     /// It clears any residue at the `work` entry and creates a fresh directory there for the objects
-    /// this mount stages. The placement and the name follow Linux `ovl_workdir_create`, which creates
-    /// the `work` (`OVL_WORKDIR_NAME`) subdirectory inside the workdir the caller named, after
-    /// clearing the residue there.
+    /// this mount stages. The placement and the name align with Linux: the `work` subdirectory
+    /// lives inside the workdir the caller named, and its residue is cleared before it is
+    /// recreated.
     ///
     /// Reference:
     /// <https://elixir.bootlin.com/linux/v7.2/source/fs/overlayfs/super.c>.
@@ -262,6 +262,79 @@ impl UpperWorkdirInuse {
         Ok(())
     }
 
+    /// Checks that an existing `work/incompat` directory is empty.
+    pub(super) fn check_workdir_compat(&self) -> Result<()> {
+        let work = {
+            let workdir = self.workdir.dentry.as_dir_dentry_or_err()?;
+            let work = match workdir.lookup_child("work") {
+                Ok(work) => work,
+                Err(err) if err.error() == Errno::ENOENT => return Ok(()),
+                Err(err) => return Err(err),
+            };
+            if !work.type_().is_directory() {
+                return Ok(());
+            }
+            work
+        };
+
+        let incompat = {
+            let work = work.as_dir_dentry_or_err()?;
+            let incompat = match work.lookup_child("incompat") {
+                Ok(incompat) => incompat,
+                Err(err) if err.error() == Errno::ENOENT => return Ok(()),
+                Err(err) => return Err(err),
+            };
+            if !incompat.type_().is_directory() {
+                return Ok(());
+            }
+            incompat
+        };
+
+        if !read_child_names(incompat.inode())?.is_empty() {
+            error!("the overlay workdir has a non-empty `work/incompat` directory");
+            return Err(errno!(
+                EINVAL,
+                "the workdir contains an unsupported non-empty `work/incompat` directory"
+            ));
+        }
+
+        Ok(())
+    }
+
+    /// Creates or reuses the volatile marker at `<workdir>/work/incompat/volatile/dirty`.
+    pub(super) fn create_volatile_marker(&self) -> Result<()> {
+        const COMPONENTS: [(&str, InodeType); 3] = [
+            ("incompat", InodeType::Dir),
+            ("volatile", InodeType::Dir),
+            ("dirty", InodeType::File),
+        ];
+
+        let mut parent = Arc::clone(self.workdir_workspace()?);
+        for (name, kind) in COMPONENTS {
+            let parent_dir = parent.as_dir_dentry_or_err()?;
+            parent = match parent_dir.lookup_child(name) {
+                Ok(child) => {
+                    if kind == InodeType::Dir && !child.type_().is_directory() {
+                        return Err(errno!(
+                            ENOTDIR,
+                            "an overlay marker entry is not a directory"
+                        ));
+                    }
+                    child
+                }
+                Err(err) if err.error() == Errno::ENOENT => {
+                    parent_dir.create_child(name, || {
+                        parent_dir
+                            .inode()
+                            .create(&parent_dir, name, kind, InodeMode::empty())
+                    })?
+                }
+                Err(err) => return Err(err),
+            };
+        }
+        Ok(())
+    }
+
     /// Persists the claimed overlay uuid on the upper root and returns it.
     pub(super) fn persist_identity(&self, namespace: XattrNamespace) -> Result<Uuid> {
         let value = self.workdir.token.value().to_le_bytes();
@@ -274,12 +347,9 @@ impl UpperWorkdirInuse {
     }
 
     pub(in overlayfs) fn workdir_workspace(&self) -> Result<&Arc<Dentry>> {
-        self.workspace.as_ref().ok_or_else(|| {
-            Error::with_message(
-                Errno::EROFS,
-                "the overlay workdir workspace is not prepared",
-            )
-        })
+        self.workspace
+            .as_ref()
+            .ok_or_else(|| errno!(EROFS, "the overlay workdir workspace is not prepared",))
     }
 
     fn remove_work_entries(&self, dir_dentry: &Arc<Dentry>, level: usize) -> Result<()> {
@@ -310,10 +380,10 @@ impl UpperWorkdirInuse {
             Ok(written) if written == OVERLAY_UUID_SIZE => {
                 Ok(Some(Uuid::try_new(u64::from_le_bytes(value))?))
             }
-            Ok(_) => return_errno_with_message!(
-                Errno::EINVAL,
+            Ok(_) => Err(errno!(
+                EINVAL,
                 "the persisted overlay uuid must be 8 bytes long"
-            ),
+            )),
             Err(err) if err.error() == Errno::ENODATA => Ok(None),
             Err(err) => Err(err),
         }

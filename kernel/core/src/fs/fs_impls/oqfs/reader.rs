@@ -103,7 +103,7 @@ impl ReaderInode {
     /// streaming handle.
     fn open_stream(&self, access_mode: AccessMode) -> Result<Box<dyn PerOpenFileOps>> {
         if access_mode.is_writable() {
-            return_errno_with_message!(Errno::EPERM, "the OQueue stream is read-only");
+            return Err(errno!(EPERM, "the OQueue stream is read-only"));
         }
         let export =
             registry::lookup_export(&self.path).ok_or_else(|| Error::new(Errno::ENOENT))?;
@@ -305,7 +305,7 @@ impl ReaderFile {
 
             if idle {
                 // A blocking `drain` never returns idle, so this is the nonblocking case.
-                return_errno_with_message!(Errno::EAGAIN, "no OQueue data is available");
+                return Err(errno!(EAGAIN, "no OQueue data is available"));
             }
             self.pollee.notify(IoEvents::IN);
         }
@@ -355,13 +355,13 @@ impl FileOps for ReaderFile {
         _reader: &mut VmReader,
         _status_flags: StatusFlags,
     ) -> Result<usize> {
-        return_errno_with_message!(Errno::EPERM, "the OQueue stream is read-only")
+        Err(errno!(EPERM, "the OQueue stream is read-only"))
     }
 }
 
 impl PerOpenFileOps for ReaderFile {
     fn check_seekable(&self) -> Result<()> {
-        return_errno_with_message!(Errno::ESPIPE, "the OQueue stream is not seekable")
+        Err(errno!(ESPIPE, "the OQueue stream is not seekable"))
     }
 
     fn is_offset_aware(&self) -> bool {

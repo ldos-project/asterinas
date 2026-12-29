@@ -27,7 +27,7 @@ pub(super) fn sys_close(raw_fd: RawFileDesc, ctx: &Context) -> Result<SyscallRet
     let fd = raw_fd.try_into()?;
     let closed_file = {
         let file_table = ctx.thread_local.borrow_file_table();
-        let mut file_table_locked = file_table.unwrap().write();
+        let mut file_table_locked = file_table.write();
         let file = file_table_locked.get_file(fd)?;
 
         if file.as_socket_or_err().is_ok() {
@@ -70,11 +70,11 @@ pub(super) fn sys_close_range(
     debug!("first = {}, last = {}, flags = {}", first, last, raw_flags);
 
     if last < first {
-        return_errno_with_message!(Errno::EINVAL, "the range to close is invalid");
+        return Err(errno!(EINVAL, "the range to close is invalid"));
     }
 
     let flags = CloseRangeFlags::from_bits(raw_flags)
-        .ok_or_else(|| Error::with_message(Errno::EINVAL, "invalid close_range flags"))?;
+        .ok_or_else(|| errno!(EINVAL, "invalid close_range flags"))?;
 
     if flags.contains(CloseRangeFlags::UNSHARE) {
         // FIXME: While directly invoking `unshare_files` is logically correct,
@@ -90,7 +90,7 @@ pub(super) fn sys_close_range(
     let mut files_to_drop = Vec::new();
 
     {
-        let mut file_table_locked = file_table.unwrap().write();
+        let mut file_table_locked = file_table.write();
 
         let table_len = file_table_locked.len() as u32;
         if first >= table_len {

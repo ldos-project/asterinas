@@ -32,7 +32,7 @@ pub(super) fn sys_sendmsg(
         // Reading control messages may access the file table,
         // so we have to clone the file and drop the file table reference here.
         let file_table = ctx.thread_local.borrow_file_table();
-        let file_table_locked = file_table.unwrap().read();
+        let file_table_locked = file_table.read();
         file_table_locked.get_file(sockfd.try_into()?)?.clone()
     };
     let socket = file.as_socket_or_err()?;
@@ -55,11 +55,5 @@ pub(super) fn send_one_message(
     };
     let mut io_vec_reader = c_user_msghdr.copy_reader_array_from_user(user_space)?;
 
-    socket
-        .sendmsg(&mut io_vec_reader, message_header, flags)
-        .map_err(|err| match err.error() {
-            // FIXME: `sendmsg` should not be restarted if a timeout has been set on the socket using `setsockopt`.
-            Errno::EINTR => Error::new(Errno::ERESTARTSYS),
-            _ => err,
-        })
+    socket.sendmsg(&mut io_vec_reader, message_header, flags)
 }

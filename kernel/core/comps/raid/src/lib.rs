@@ -111,7 +111,7 @@ static NR_RAID_DEVICE: AtomicU32 = AtomicU32::new(0);
 /// the minor ID is a simple counter.
 fn allocate_device_id() -> Result<DeviceId, Raid1DeviceError> {
     if RAID_MAJOR_ID.get().is_none() {
-        let major = aster_block::allocate_major().context(BlockSnafu)?;
+        let major = aster_block::allocate_major("raid").context(BlockSnafu)?;
         RAID_MAJOR_ID.call_once(|| major);
     }
     let major = RAID_MAJOR_ID.get().unwrap().get();

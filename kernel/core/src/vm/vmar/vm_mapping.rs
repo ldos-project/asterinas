@@ -35,14 +35,14 @@ use crate::{
     prelude::*,
     process::LockedHeap,
     vm::{
-        page_cache::{CachePage, Vmo, VmoCommitError, VmoMapMode},
+        page_cache::{CachePage, CachePageExt, Vmo, VmoCommitError, VmoHandle, VmoMapMode},
         perms::VmPerms,
     },
 };
 
 /// A memory mapping for a range of virtual addresses in a [`Vmar`].
 ///
-/// A `VmMapping` can be bound with a [`Vmo`] which can provide physical pages
+/// A `VmMapping` can be bound with a [`VmoHandle`] which can provide physical pages
 /// for the mapping. Such mappings are called VMO-backed mappings. Generally, a
 /// VMO-backed mapping is a file-backed mapping. There are also some exceptions
 /// where the pages that need to be mapped are not in a file, but the mappings
@@ -176,6 +176,11 @@ impl VmMapping {
         self.map_size.get()
     }
 
+    /// Returns the sharing mode recorded in reverse mappings.
+    pub(super) fn map_mode(&self) -> MmapMode {
+        self.map_mode
+    }
+
     /// Returns the permissions of pages in the mapping.
     pub(crate) fn perms(&self) -> VmPerms {
         self.perms
@@ -184,6 +189,16 @@ impl VmMapping {
     /// Returns the inode of the file that backs the mapping.
     pub(crate) fn inode(&self) -> Option<&Arc<dyn Inode>> {
         self.file.as_ref().map(|file| file.path().inode())
+    }
+
+    /// Returns the original file description that backs the mapping, if any.
+    pub(crate) fn file(&self) -> Option<&Arc<dyn FileLike>> {
+        self.file.as_ref()
+    }
+
+    /// Returns whether this mapping is shared.
+    pub(crate) fn is_shared(&self) -> bool {
+        self.map_mode.is_shared()
     }
 
     /// Returns a reference to the VMO if this mapping is VMO-backed.
@@ -196,19 +211,9 @@ impl VmMapping {
 
     /// Returns a reference to the VMO for reverse mappings.
     ///
-    /// This method will return `Some(_)` if this mapping is shared and
-    /// VMO-backed.
-    //
-    // FIXME: According to Linux behavior, private mappings and COWed pages
-    // are also affected by file operations (e.g., truncation). So reverse
-    // mappings should also include them. We don't do this for now, as the
-    // man pages say that private mappings have unspecified behavior if the
-    // file content changes later on.
-    pub(super) fn vmo_for_rmap(&self) -> Option<&Arc<Vmo>> {
-        match &self.mapped_mem {
-            MappedMemory::Vmo(vmo) if self.map_mode.is_shared() => Some(vmo.vmo()),
-            _ => None,
-        }
+    /// This method will return `Some(_)` if this mapping is VMO-backed.
+    pub(super) fn vmo_for_rmap(&self) -> Option<&VmoHandle> {
+        self.vmo().map(|vmo| vmo.vmo())
     }
 
     /// Locks reverse mappings of [`Self::vmo_for_rmap`].
@@ -235,16 +240,16 @@ impl VmMapping {
             MappedMemory::Vmo(mapped_vmo) => mapped_vmo,
             MappedMemory::Anonymous => return Ok(None),
             MappedMemory::Device(_) => {
-                return_errno_with_message!(
-                    Errno::EFAULT,
+                return Err(errno!(
+                    EFAULT,
                     "shared futexes on device mappings are not supported"
-                );
+                ));
             }
         };
 
         let offset = mapped_vmo.offset() + (addr - self.map_to_addr);
 
-        Ok(Some((Arc::downgrade(mapped_vmo.vmo()), offset)))
+        Ok(Some((mapped_vmo.vmo().clone_weak(), offset)))
     }
 
     /// Returns whether this mapping can be expanded.
@@ -326,7 +331,7 @@ impl VmMapping {
                 use crate::vdso::{VDSO_VMO_LAYOUT, vdso_vmo};
 
                 if let Some(vdso_vmo) = vdso_vmo()
-                    && Arc::ptr_eq(vmo.vmo(), &vdso_vmo)
+                    && vmo.vmo() == &vdso_vmo
                 {
                     let offset = vmo.offset();
                     if offset == VDSO_VMO_LAYOUT.data_segment_offset {
@@ -386,31 +391,18 @@ impl VmMapping {
         let page_aligned_addr = page_fault_info.address.align_down(PAGE_SIZE);
         let is_write = page_fault_info.required_perms.contains(VmPerms::WRITE);
 
+        self.readahead_on_fault(vm_space, page_aligned_addr)?;
+
         if !is_write
             && matches!(&self.mapped_mem, MappedMemory::Vmo(_))
             && self.handle_page_faults_around
         {
-            let res = self.handle_page_faults_around(
+            return self.handle_page_faults_around(
                 vm_space,
                 page_aligned_addr,
                 page_fault_info.required_perms,
                 rss_delta,
             );
-
-            // Errors caused by the "around" pages should be ignored, so here we
-            // only return the error if the faulting page is still not mapped.
-            if res.is_err() {
-                let preempt_guard = disable_preempt();
-                let mut cursor = vm_space.cursor(
-                    &preempt_guard,
-                    &(page_aligned_addr..page_aligned_addr + PAGE_SIZE),
-                )?;
-                if let (_, Some(_)) = cursor.query().unwrap() {
-                    return Ok(());
-                }
-            }
-
-            return res;
         } else if let MappedMemory::Device(ref mapped_obj) = self.mapped_mem {
             let handle = MapHandle {
                 vm_mapping: self,
@@ -429,6 +421,32 @@ impl VmMapping {
             page_fault_info.required_perms,
             rss_delta,
         )
+    }
+
+    fn readahead_on_fault(&self, vm_space: &VmSpace, page_aligned_addr: Vaddr) -> Result<()> {
+        let Some(vmo) = self.vmo() else {
+            return Ok(());
+        };
+        let Some(readahead) = self.file.as_ref().and_then(|file| file.readahead()) else {
+            return Ok(());
+        };
+
+        let is_mapped = {
+            let preempt_guard = disable_preempt();
+            let mut cursor = vm_space.cursor(
+                &preempt_guard,
+                &(page_aligned_addr..page_aligned_addr + PAGE_SIZE),
+            )?;
+            cursor.query().unwrap().1.is_some()
+        };
+        if is_mapped {
+            return Ok(());
+        }
+
+        let page_offset = page_aligned_addr - self.map_to_addr;
+        let page_idx = (vmo.offset() + page_offset) / PAGE_SIZE;
+        readahead.on_fault(vmo.vmo(), page_idx);
+        Ok(())
     }
 
     fn check_perms_for_page_fault(&self, page_fault_info: &PageFaultInfo) -> Result<()> {
@@ -452,10 +470,10 @@ impl VmMapping {
         }
 
         if !perms.contains(page_fault_info.required_perms) {
-            return_errno_with_message!(
-                Errno::EACCES,
+            return Err(errno!(
+                EACCES,
                 "the mapping does not have the required permissions"
-            );
+            ));
         }
 
         Ok(())
@@ -571,10 +589,10 @@ impl VmMapping {
                 Some(VmQueriedItem::MappedIoMem { .. }) => {
                     // The page of I/O memory is populated when the memory
                     // mapping is created.
-                    return_errno_with_message!(
-                        Errno::EFAULT,
+                    return Err(errno!(
+                        EFAULT,
                         "device memory page faults cannot be resolved"
-                    );
+                    ));
                 }
                 None => {
                     // Map a new frame to the page fault address.
@@ -644,8 +662,8 @@ impl VmMapping {
             }
             MappedMemory::Device(_) => {
                 // Device memory is populated when the memory mapping is created.
-                return Err(VmoCommitError::Err(Error::with_message(
-                    Errno::EFAULT,
+                return Err(VmoCommitError::Err(errno!(
+                    EFAULT,
                     "device memory page faults cannot be resolved",
                 )));
             }
@@ -683,12 +701,16 @@ impl VmMapping {
     }
 
     /// Handles a page fault and maps additional surrounding pages.
+    ///
+    /// This function does not guarantee that all surrounding pages are mapped successfully.
+    /// When this function returns `Ok`, it indicates that at least the current faulting page
+    /// has been mapped successfully.
     fn handle_page_faults_around(
         &self,
         vm_space: &VmSpace,
         page_aligned_addr: Vaddr,
         required_perms: VmPerms,
-        mut rss_delta: &mut RssDelta,
+        rss_delta: &mut RssDelta,
     ) -> Result<()> {
         const SURROUNDING_PAGE_NUM: usize = 16;
         const SURROUNDING_PAGE_ADDR_MASK: usize = !(SURROUNDING_PAGE_NUM * PAGE_SIZE - 1);
@@ -696,7 +718,7 @@ impl VmMapping {
         let vmo = self.vmo().unwrap();
         let around_page_addr = page_aligned_addr & SURROUNDING_PAGE_ADDR_MASK;
         let size = min(vmo.valid_size(), self.map_size.get());
-        let mut start_addr = max(around_page_addr, self.map_to_addr);
+        let start_addr = max(around_page_addr, self.map_to_addr);
         let end_addr = min(
             start_addr + SURROUNDING_PAGE_NUM * PAGE_SIZE,
             self.map_to_addr + size,
@@ -720,44 +742,47 @@ impl VmMapping {
             VmoMapMode::SharedRead
         };
 
-        'retry: loop {
-            let preempt_guard = disable_preempt();
-            let mut cursor = vm_space.cursor_mut(&preempt_guard, &(start_addr..end_addr))?;
+        let preempt_guard = disable_preempt();
+        let mut cursor = vm_space.cursor_mut(&preempt_guard, &(start_addr..end_addr))?;
 
-            let rss_delta_ref = &mut rss_delta;
-            let operate =
-                move |commit_fn: &mut dyn FnMut() -> Result<(usize, CachePage), VmoCommitError>| {
-                    if let (_, None) = cursor.query().unwrap() {
-                        // We regard all the surrounding pages as accessed, no matter
-                        // if it is really so. Then the hardware won't bother to update
-                        // the accessed bit of the page table on following accesses.
-                        let page_flags = PageFlags::from(vm_perms) | PageFlags::ACCESSED;
-                        let page_prop = PageProperty::new_user(page_flags, CachePolicy::Writeback);
-                        let (_, frame) = commit_fn()?;
-                        cursor.map(frame.into(), page_prop);
-                        rss_delta_ref.add(self.rss_type(), 1);
-                    } else {
-                        let next_addr = cursor.virt_addr() + PAGE_SIZE;
-                        if next_addr < end_addr {
-                            let _ = cursor.jump(next_addr);
-                        }
-                    }
-                    Ok(())
-                };
-
-            let start_offset = start_addr - self.map_to_addr;
-            let end_offset = end_addr - self.map_to_addr;
-            match vmo.try_operate_on_range(&(start_offset..end_offset), operate, mode) {
-                Ok(_) => return Ok(()),
-                Err(err) => {
-                    let index = err.pending_index()?;
-                    drop(preempt_guard);
-                    vmo.commit_on(index, mode)?;
-                    start_addr = (index * PAGE_SIZE - vmo.offset()) + self.map_to_addr;
-                    continue 'retry;
+        // We regard all the surrounding pages as accessed, no matter
+        // if it is really so. Then the hardware won't bother to update
+        // the accessed bit of the page table on following accesses.
+        let page_flags = PageFlags::from(vm_perms) | PageFlags::ACCESSED;
+        let page_prop = PageProperty::new_user(page_flags, CachePolicy::Writeback);
+        let operate_fn =
+            |commit_fn: &mut dyn FnMut() -> Result<(usize, CachePage), VmoCommitError>| {
+                if cursor.query().unwrap().1.is_none()
+                    && let Ok((_, page)) = commit_fn()
+                    && (cursor.virt_addr() == page_aligned_addr || !page.has_readahead_marker())
+                {
+                    cursor.map(page.into(), page_prop);
+                    rss_delta.add(self.rss_type(), 1);
+                    return Ok(());
                 }
-            }
+                let next_addr = cursor.virt_addr() + PAGE_SIZE;
+                if next_addr < end_addr {
+                    let _ = cursor.jump(next_addr);
+                }
+                Ok(())
+            };
+
+        let start_offset = start_addr - self.map_to_addr;
+        let end_offset = end_addr - self.map_to_addr;
+
+        // Readahead may have already submitted backend reads for these pages.
+        // Ignore speculative commit failures here and retry the faulting page
+        // through the demand path below.
+        let _ = vmo.try_operate_on_range(&(start_offset..end_offset), operate_fn, mode);
+
+        cursor.jump(page_aligned_addr)?;
+        if cursor.query().unwrap().1.is_some() {
+            return Ok(());
         }
+
+        drop(cursor);
+        drop(preempt_guard);
+        self.handle_single_page_fault(vm_space, page_aligned_addr, required_perms, rss_delta)
     }
 }
 
@@ -879,9 +904,10 @@ impl VmMapping {
 /************************** VM Space operations ******************************/
 
 impl VmMapping {
-    /// Unmaps the mapping from the VM space,
-    /// and returns the number of unmapped pages.
-    pub(super) fn unmap(self, vm_space: &VmSpace) -> usize {
+    /// Unmaps the mapping from the VM space.
+    ///
+    /// Returns the number of unmapped pages.
+    pub(super) fn unmap(&self, vm_space: &VmSpace) -> usize {
         let preempt_guard = disable_preempt();
         let range = self.range();
         let mut cursor = vm_space.cursor_mut(&preempt_guard, &range).unwrap();
@@ -982,11 +1008,11 @@ impl MappedMemory {
     }
 }
 
-/// A wrapper that represents a mapped [`Vmo`] and provide required functionalities
+/// A wrapper that represents a mapped [`VmoHandle`] and provide required functionalities
 /// that need to be provided to mappings from the VMO.
 #[derive(Debug)]
 pub(super) struct MappedVmo {
-    vmo: Arc<Vmo>,
+    vmo: VmoHandle,
     /// Represents the mapped offset in the VMO for the mapping.
     offset: usize,
     /// Whether the VMO's writable mappings need to be tracked, and the
@@ -996,7 +1022,7 @@ pub(super) struct MappedVmo {
 
 impl MappedVmo {
     /// Creates a `MappedVmo` used for the mapping.
-    pub(super) fn new(vmo: Arc<Vmo>, offset: usize, is_writable_tracked: bool) -> Result<Self> {
+    pub(super) fn new(vmo: VmoHandle, offset: usize, is_writable_tracked: bool) -> Result<Self> {
         if is_writable_tracked {
             vmo.writable_mapping_status().map()?;
         }
@@ -1063,7 +1089,7 @@ impl MappedVmo {
     }
 
     /// Gets a reference to the underlying VMO.
-    pub(crate) fn vmo(&self) -> &Arc<Vmo> {
+    pub(crate) fn vmo(&self) -> &VmoHandle {
         &self.vmo
     }
 
@@ -1084,7 +1110,7 @@ impl MappedVmo {
         }
 
         Self {
-            vmo: self.vmo.clone(),
+            vmo: self.vmo.clone_handle(),
             offset,
             is_writable_tracked: self.is_writable_tracked,
         }
@@ -1132,7 +1158,7 @@ fn try_merge(left: &VmMapping, right: &VmMapping) -> Option<VmMapping> {
             let l_vmo = l_vmo_obj.vmo();
             let r_vmo = r_vmo_obj.vmo();
 
-            if Arc::ptr_eq(l_vmo, r_vmo) {
+            if l_vmo == r_vmo {
                 let is_offset_contiguous =
                     l_vmo_obj.offset() + left.map_size() == r_vmo_obj.offset();
                 if !is_offset_contiguous {

@@ -36,7 +36,7 @@ use crate::{
 
 static PRE_SCHEDULE_HANDLER: Once<fn(&DisabledLocalIrqGuard)> = Once::new();
 
-static POST_SCHEDULE_HANDLER: Once<fn()> = Once::new();
+static POST_SCHEDULE_HANDLER: Once<fn(&DisabledLocalIrqGuard)> = Once::new();
 
 /// This trait is used by both POSIX threads and tasks to enter kernel FPU regions.
 /// The trait is required to access thread-local variables from the kernel crate.
@@ -80,7 +80,9 @@ pub fn inject_pre_schedule_handler(handler: fn(&DisabledLocalIrqGuard)) {
 }
 
 /// Injects a handler to be executed after scheduling.
-pub fn inject_post_schedule_handler(handler: fn()) {
+///
+/// The handler runs with local IRQs disabled and receives a reference to the IRQ guard.
+pub fn inject_post_schedule_handler(handler: fn(&DisabledLocalIrqGuard)) {
     POST_SCHEDULE_HANDLER.call_once(|| handler);
 }
 
@@ -133,6 +135,11 @@ pub struct Task {
     /// This is to enforce not context switching to an already running task.
     /// See [`processor::switch_to_task`] for more details.
     switched_to_cpu: AtomicBool,
+    /// Whether [`Task::start`] has already been called on this task.
+    ///
+    /// A task can only be started once: starting an exited task again would switch to its
+    /// stale context, from which `scheduler::exit_current()` would return.
+    started: AtomicBool,
 
     /// True if this task has exited by returning from its body function. This is set in
     /// [`scheduler::exit_current()`].
@@ -192,11 +199,17 @@ impl Task {
         scheduler::yield_now()
     }
 
-    /// Kicks the task scheduler to run the task.
+    /// Starts the task by making it eligible for scheduling.
     ///
-    /// BUG: This method highly depends on the current scheduling policy.
+    /// This method should be called at most once per task.
+    /// Calling it more than once has no effect.
+    ///
+    /// The task is not guaranteed to begin executing immediately.
     #[track_caller]
-    pub fn run(self: &Arc<Self>) {
+    pub fn start(self: &Arc<Self>) {
+        if self.started.swap(true, Ordering::Relaxed) {
+            return;
+        }
         scheduler::run_new_task(self.clone());
     }
 
@@ -354,6 +367,7 @@ impl TaskOptions {
             ctx: SyncUnsafeCell::new(ctx),
             kstack,
             switched_to_cpu: AtomicBool::new(false),
+            started: AtomicBool::new(false),
             is_exited: AtomicBool::new(false),
             id: NonZeroUsize::new(NEXT_TASK_ID.fetch_add(1, Ordering::Relaxed)).unwrap(),
             schedule_info: TaskScheduleInfo {
@@ -368,7 +382,7 @@ impl TaskOptions {
     #[track_caller]
     pub fn spawn(self) -> Result<Arc<Task>> {
         let task = Arc::new(self.build()?);
-        task.run();
+        task.start();
         Ok(task)
     }
 }
@@ -472,7 +486,7 @@ mod test {
                 .build()
                 .unwrap(),
         );
-        task.run();
+        task.start();
     }
 
     #[ktest]

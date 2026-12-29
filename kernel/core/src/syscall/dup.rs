@@ -10,7 +10,7 @@ pub(super) fn sys_dup(old_fd: RawFileDesc, ctx: &Context) -> Result<SyscallRetur
     debug!("old_fd = {}", old_fd);
 
     let file_table = ctx.thread_local.borrow_file_table();
-    let mut file_table_locked = file_table.unwrap().write();
+    let mut file_table_locked = file_table.write();
     let file = file_table_locked.get_file(old_fd.try_into()?)?.clone();
     let new_fd = match file_table_locked.insert(file, FdFlags::empty()) {
         Ok(fd) => fd,
@@ -51,7 +51,7 @@ pub(super) fn sys_dup3(
     let fdflag = match flags {
         0x0 => FdFlags::empty(),
         0x80000 => FdFlags::CLOEXEC,
-        _ => return_errno_with_message!(Errno::EINVAL, "flags must be O_CLOEXEC or 0"),
+        _ => return Err(errno!(EINVAL, "flags must be O_CLOEXEC or 0")),
     };
 
     do_dup3(old_fd, new_fd, fdflag, ctx)
@@ -67,12 +67,12 @@ fn do_dup3(
     let new_fd = FileDesc::try_from(new_fd)?;
 
     if old_fd == new_fd {
-        return_errno_with_message!(Errno::EINVAL, "an FD cannot be duplicated to itself");
+        return Err(errno!(EINVAL, "an FD cannot be duplicated to itself"));
     }
 
     let file_table = ctx.thread_local.borrow_file_table();
     let replaced_file = {
-        let mut file_table_locked = file_table.unwrap().write();
+        let mut file_table_locked = file_table.write();
         file_table_locked.dup_exact(old_fd, new_fd, flags)?
     };
     drop(replaced_file);

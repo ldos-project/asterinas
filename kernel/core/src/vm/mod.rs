@@ -312,3 +312,7 @@ fn promote_hugepages(
 pub(crate) fn mem_slab() -> usize {
     osdk_heap_allocator::load_total_slab_size()
 }
+
+pub(super) fn init_in_first_kthread() {
+    page_cache::init_in_first_kthread();
+}

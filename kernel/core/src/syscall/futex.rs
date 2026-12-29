@@ -49,7 +49,7 @@ pub(super) fn sys_futex(
         if has_clock_flag && futex_op == FutexOp::FUTEX_WAIT {
             // Reference:
             // <https://github.com/torvalds/linux/commit/4fbf5d6837bf81fd7a27d771358f4ee6c4f243f8>
-            return_errno_with_message!(Errno::ENOSYS, "FUTEX_WAIT cannot use CLOCK_REALTIME");
+            return Err(errno!(ENOSYS, "FUTEX_WAIT cannot use CLOCK_REALTIME"));
         }
         // FUTEX_LOCK_PI always measures its absolute timeout against CLOCK_REALTIME.
         let is_real_time = has_clock_flag || futex_op == FutexOp::FUTEX_LOCK_PI;
@@ -110,7 +110,7 @@ pub(super) fn sys_futex(
                 usize::try_from(futex_val as i32),
                 usize::try_from(utime_addr as i32),
             ) else {
-                return_errno_with_message!(Errno::EINVAL, "the count of waiters is negative");
+                return Err(errno!(EINVAL, "the count of waiters is negative"));
             };
             // Unlike `FUTEX_WAKE`, `FUTEX_REQUEUE` wakes no waiters if `max_nwakes` is 0.
             futex_requeue(
@@ -137,7 +137,7 @@ pub(super) fn sys_futex(
         FutexOp::FUTEX_LOCK_PI => {
             if futex_flags.contains(FutexFlags::FUTEX_CLOCK_REALTIME) {
                 // Ref: <https://elixir.bootlin.com/linux/v7.0-rc7/source/kernel/futex/syscalls.c#L118>
-                return_errno_with_message!(Errno::ENOSYS, "FUTEX_LOCK_PI cannot take a clock flag");
+                return Err(errno!(ENOSYS, "FUTEX_LOCK_PI cannot take a clock flag"));
             }
             let timeout = get_futex_timeout(utime_addr)?;
             futex_lock_pi(futex_addr as _, timeout, ctx, visibility)
@@ -153,12 +153,11 @@ pub(super) fn sys_futex(
         FutexOp::FUTEX_UNLOCK_PI => futex_unlock_pi(futex_addr as _, ctx, visibility).map(|_| 0),
         _ => {
             warn!("futex op = {:?}", futex_op);
-            return_errno_with_message!(Errno::ENOSYS, "unsupported futex op");
+            return Err(errno!(ENOSYS, "unsupported futex op"));
         }
     }
     .map_err(|err| match err.error() {
-        Errno::ETIME => Error::new(Errno::ETIMEDOUT),
-        Errno::EINTR => Error::new(Errno::ERESTARTSYS),
+        Errno::ETIME => errno!(ETIMEDOUT),
         _ => err,
     })?;
 

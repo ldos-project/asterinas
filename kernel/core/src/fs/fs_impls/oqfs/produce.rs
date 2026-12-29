@@ -75,7 +75,7 @@ impl ProduceInode {
     /// Attaches a fresh producer to the OQueue and builds a per-open write handle.
     fn open_producer(&self, access_mode: AccessMode) -> Result<Box<dyn PerOpenFileOps>> {
         if !access_mode.is_writable() {
-            return_errno_with_message!(Errno::EPERM, "the OQueue produce file is write-only");
+            return Err(errno!(EPERM, "the OQueue produce file is write-only"));
         }
         let export =
             registry::lookup_export(&self.path).ok_or_else(|| Error::new(Errno::ENOENT))?;
@@ -202,10 +202,10 @@ impl ProduceFile {
 
         if pending.len() > MAX_PENDING_BYTES {
             pending.clear();
-            return_errno_with_message!(
-                Errno::EINVAL,
+            return Err(errno!(
+                EINVAL,
                 "the OQueue produce file received a record too large to decode"
-            );
+            ));
         }
         Ok(())
     }
@@ -247,13 +247,13 @@ impl FileOps for ProduceFile {
         _writer: &mut VmWriter,
         _status_flags: StatusFlags,
     ) -> Result<usize> {
-        return_errno_with_message!(Errno::EPERM, "the OQueue produce file is write-only")
+        Err(errno!(EPERM, "the OQueue produce file is write-only"))
     }
 }
 
 impl PerOpenFileOps for ProduceFile {
     fn check_seekable(&self) -> Result<()> {
-        return_errno_with_message!(Errno::ESPIPE, "the OQueue produce file is not seekable")
+        Err(errno!(ESPIPE, "the OQueue produce file is not seekable"))
     }
 
     fn is_offset_aware(&self) -> bool {

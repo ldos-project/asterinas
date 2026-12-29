@@ -9,7 +9,7 @@ pub(crate) mod configfs;
 pub(crate) mod devpts;
 pub mod devtmpfs;
 pub(crate) mod exfat;
-pub(crate) mod ext2;
+pub(crate) mod ext4;
 #[cfg(not(baseline_asterinas))]
 pub(crate) mod oqfs;
 pub(crate) mod overlayfs;
@@ -33,7 +33,7 @@ pub(super) fn init() {
     #[cfg(not(baseline_asterinas))]
     oqfs::init();
 
-    ext2::init();
+    ext4::init();
     exfat::init();
     overlayfs::init();
     virtiofs::init();

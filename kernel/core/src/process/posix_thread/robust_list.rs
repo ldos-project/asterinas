@@ -186,10 +186,10 @@ impl Iterator for FutexIter<'_> {
 pub(crate) fn wake_robust_futex(futex: RobustFutex, tid: Tid) -> Result<()> {
     let futex_addr = futex.addr;
     if !futex_addr.is_multiple_of(align_of::<u32>()) {
-        return_errno_with_message!(
-            Errno::EINVAL,
+        return Err(errno!(
+            EINVAL,
             "the futex word is not aligned on a four-byte boundary"
-        );
+        ));
     }
 
     let task = Task::current().unwrap();

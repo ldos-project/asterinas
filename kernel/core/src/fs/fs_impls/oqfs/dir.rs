@@ -347,7 +347,7 @@ impl Inode for DirInode {
         // This is a namespace directory; the child is a subdirectory if the extended prefix is a
         // prefix of some exported path.
         if !self.has_child(name) {
-            return_errno_with_message!(Errno::ENOENT, "the file does not exist");
+            return Err(errno!(ENOENT, "the file does not exist"));
         }
         let mut child_prefix = self.prefix.clone();
         child_prefix.push(name.to_string());

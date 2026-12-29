@@ -11,7 +11,7 @@ DESCRIPTION = """\
     Guard against pulling upstream Docker images after an upstream merge.
 
     Scans all tracked text files and fails (exit 1) if it finds:
-      * any tagged upstream image reference, e.g. `asterinas/asterinas:0.18.0`,
+      * any tagged upstream image reference, e.g. `ldosproject/asterinas:0.19.0-ldos-20261214`,
         `docker.io/asterinas/osdk:${VERSION}`, `asterinas/coco:latest`;
       * any untagged upstream image used where it would be pulled, e.g.
         `FROM asterinas/asterinas`, `image: asterinas/nix`, `docker pull asterinas/osdk`;

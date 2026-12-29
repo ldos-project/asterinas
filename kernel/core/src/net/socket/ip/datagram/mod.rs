@@ -21,7 +21,7 @@ use crate::{
             private::SocketPrivate,
             util::{
                 MessageHeader, RecvFlags, RecvOutput, SendFlags, SocketAddr,
-                datagram_common::{Bound, Inner, select_remote_and_bind},
+                datagram_common::{Inner, select_remote_and_bind_mut},
                 options::{
                     GetSocketLevelOption, SetSocketLevelOption, SocketOptionSet, SocketTimeouts,
                 },
@@ -39,7 +39,7 @@ mod unbound;
 
 pub(crate) struct DatagramSocket {
     // Lock order: `inner` first, `options` second
-    inner: RwMutex<Inner<UnboundDatagram, BoundDatagram>>,
+    inner: Mutex<Inner<UnboundDatagram, BoundDatagram>>,
     options: RwLock<OptionSet>,
     timeouts: SocketTimeouts,
 
@@ -66,7 +66,7 @@ impl DatagramSocket {
     pub(crate) fn new(is_nonblocking: bool) -> Arc<Self> {
         let unbound_datagram = UnboundDatagram::new();
         Arc::new(Self {
-            inner: RwMutex::new(Inner::Unbound(unbound_datagram)),
+            inner: Mutex::new(Inner::Unbound(unbound_datagram)),
             options: RwLock::new(OptionSet::new()),
             timeouts: SocketTimeouts::new(),
             pollee: Pollee::new(),
@@ -79,11 +79,17 @@ impl DatagramSocket {
         writer: &mut dyn MultiWrite,
         flags: RecvFlags,
     ) -> Result<(RecvOutput, SocketAddr)> {
-        let result = self
-            .inner
-            .read()
-            .try_recv(writer, flags)
-            .map(|(output, remote_endpoint)| (output, remote_endpoint.into()))?;
+        let result = {
+            let mut inner = self.inner.lock();
+            let Inner::Bound(bound_datagram) = &mut *inner else {
+                return Err(errno!(EAGAIN, "the socket is not bound"));
+            };
+
+            bound_datagram
+                .try_recv(writer, flags)
+                .map(|(output, remote_endpoint)| (output, remote_endpoint.into()))?
+        };
+
         self.pollee.invalidate();
 
         Ok(result)
@@ -95,22 +101,17 @@ impl DatagramSocket {
         remote: Option<&IpEndpoint>,
         flags: SendFlags,
     ) -> Result<usize> {
-        let (sent_bytes, iface_to_poll) = select_remote_and_bind(
-            &self.inner,
+        let (sent_bytes, iface_to_poll) = select_remote_and_bind_mut(
+            &mut *self.inner.lock(),
             remote,
-            || {
+            |inner| {
                 let remote_endpoint = remote.ok_or_else(|| {
-                    Error::with_message(
-                        Errno::EDESTADDRREQ,
-                        "the destination address is not specified",
-                    )
+                    errno!(EDESTADDRREQ, "the destination address is not specified",)
                 })?;
-                self.inner
-                    .write()
-                    .bind_ephemeral(remote_endpoint, &self.pollee)
+                inner.bind_ephemeral(remote_endpoint, &self.pollee)
             },
             |bound_datagram, remote_endpoint| {
-                let sent_bytes = bound_datagram.try_send(reader, remote_endpoint, flags, ())?;
+                let sent_bytes = bound_datagram.try_send(reader, remote_endpoint, flags)?;
                 let iface_to_poll = bound_datagram.iface().clone();
                 Ok((sent_bytes, iface_to_poll))
             },
@@ -126,7 +127,7 @@ impl DatagramSocket {
 impl Pollable for DatagramSocket {
     fn poll(&self, mask: IoEvents, poller: Option<&mut PollHandle>) -> IoEvents {
         self.pollee
-            .poll_with(mask, poller, || self.inner.read().check_io_events())
+            .poll_with(mask, poller, || self.inner.lock().check_io_events())
     }
 }
 
@@ -150,7 +151,7 @@ impl Socket for DatagramSocket {
         let can_reuse = self.options.read().socket.reuse_addr();
 
         self.inner
-            .write()
+            .lock()
             .bind(&endpoint, &self.pollee, BindOptions { can_reuse })
     }
 
@@ -158,19 +159,19 @@ impl Socket for DatagramSocket {
         let endpoint = map_unspecified_to_localhost(socket_addr.try_into()?);
         let can_broadcast = self.options.read().socket.broadcast();
         if !can_broadcast && is_broadcast_endpoint(&endpoint) {
-            return_errno_with_message!(
-                Errno::EACCES,
+            return Err(errno!(
+                EACCES,
                 "connecting to a broadcast address without SO_BROADCAST is not allowed"
-            );
+            ));
         }
 
-        self.inner.write().connect(&endpoint, &self.pollee)
+        self.inner.lock().connect(&endpoint, &self.pollee)
     }
 
     fn addr(&self) -> Result<SocketAddr> {
         let endpoint = self
             .inner
-            .read()
+            .lock()
             .addr()
             .unwrap_or(UNSPECIFIED_LOCAL_ENDPOINT);
 
@@ -178,10 +179,11 @@ impl Socket for DatagramSocket {
     }
 
     fn peer_addr(&self) -> Result<SocketAddr> {
-        let endpoint =
-            *self.inner.read().peer_addr().ok_or_else(|| {
-                Error::with_message(Errno::ENOTCONN, "the socket is not connected")
-            })?;
+        let endpoint = *self
+            .inner
+            .lock()
+            .peer_addr()
+            .ok_or_else(|| errno!(ENOTCONN, "the socket is not connected"))?;
 
         Ok(endpoint.into())
     }
@@ -210,10 +212,10 @@ impl Socket for DatagramSocket {
         if let Some(endpoint) = endpoint.as_ref() {
             let can_broadcast = self.options.read().socket.broadcast();
             if !can_broadcast && is_broadcast_endpoint(endpoint) {
-                return_errno_with_message!(
-                    Errno::EACCES,
+                return Err(errno!(
+                    EACCES,
                     "sending to a broadcast address without SO_BROADCAST is not allowed"
-                );
+                ));
             }
         }
 
@@ -222,8 +224,9 @@ impl Socket for DatagramSocket {
             warn!("sending control message is not supported");
         }
 
-        // TODO: Block if the send buffer is full
-        self.try_send(reader, endpoint.as_ref(), flags)
+        self.block_on(IoEvents::OUT, self.timeouts.send_timeout(), || {
+            self.try_send(reader, endpoint.as_ref(), flags)
+        })
     }
 
     fn recvmsg(
@@ -258,7 +261,7 @@ impl Socket for DatagramSocket {
             _ => (),
         });
 
-        let inner = self.inner.read();
+        let inner = self.inner.lock();
         let options = self.options.read();
 
         // Deal with socket-level options
@@ -275,7 +278,7 @@ impl Socket for DatagramSocket {
     }
 
     fn set_option(&self, option: &dyn SocketOption) -> Result<()> {
-        let inner = self.inner.read();
+        let inner = self.inner.lock();
         let mut options = self.options.write();
 
         // Deal with socket-level options
@@ -318,6 +321,10 @@ impl GetSocketLevelOption for (&Inner<UnboundDatagram, BoundDatagram>, &SocketTi
         SockType::SOCK_DGRAM
     }
 
+    fn socket_protocol(&self) -> Option<i32> {
+        Some(crate::util::net::Protocol::IPPROTO_UDP as i32)
+    }
+
     fn is_listening(&self) -> bool {
         false
     }
@@ -343,9 +350,9 @@ impl SetSocketLevelOption for (&Inner<UnboundDatagram, BoundDatagram>, &SocketTi
 
 impl SetIpLevelOption for Inner<UnboundDatagram, BoundDatagram> {
     fn set_hdrincl(&self, _hdrincl: bool) -> Result<()> {
-        return_errno_with_message!(
-            Errno::ENOPROTOOPT,
+        Err(errno!(
+            ENOPROTOOPT,
             "IP_HDRINCL cannot be set on UDP sockets"
-        );
+        ))
     }
 }

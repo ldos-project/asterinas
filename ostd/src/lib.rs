@@ -39,7 +39,6 @@ pub mod arch;
 pub mod assertion;
 
 pub mod boot;
-pub mod bus;
 pub mod console;
 pub mod cpu;
 pub mod error;
@@ -103,18 +102,18 @@ unsafe fn init() {
     // and after memory regions are initialized.
     unsafe { mm::frame::allocator::init_early_allocator() };
 
-    let early_cmdline = boot::parse_early_cmdline();
+    let early_cmdline = boot::early_cmdline();
 
     #[cfg(target_arch = "x86_64")]
     arch::if_tdx_enabled!({
     } else {
         // SAFETY: This function is called only once on the BSP.
-        unsafe { arch::serial::init(&early_cmdline) };
+        unsafe { arch::serial::init(early_cmdline) };
     });
     #[cfg(not(target_arch = "x86_64"))]
-    arch::serial::init(&early_cmdline);
+    arch::serial::init(early_cmdline);
 
-    log::init(&early_cmdline);
+    log::init(early_cmdline);
 
     // SAFETY:
     // 1. They are only called once in the boot context of the BSP.
@@ -144,7 +143,7 @@ unsafe fn init() {
     #[cfg(target_arch = "x86_64")]
     arch::if_tdx_enabled!({
         // SAFETY: This function is called only once on the BSP.
-        unsafe { arch::serial::init(&early_cmdline) };
+        unsafe { arch::serial::init(early_cmdline) };
     });
 
     smp::init();
@@ -187,7 +186,8 @@ fn invoke_ffi_init_funcs() {
     let call_len = (__einit_array as *const () as usize - __sinit_array as *const () as usize) / 8;
     for i in 0..call_len {
         unsafe {
-            let function = (__sinit_array as *const () as usize + 8 * i) as *const fn();
+            let function =
+                (__sinit_array as *const () as usize + 8 * i) as *const unsafe extern "C" fn();
             (*function)();
         }
     }

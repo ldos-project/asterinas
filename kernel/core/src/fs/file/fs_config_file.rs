@@ -106,11 +106,9 @@ impl FsConfigFile {
                 }
             },
             FsConfigState::AwaitingMount(_) => {
-                return_errno_with_message!(Errno::EBUSY, "the file system is awaiting fsmount");
+                Err(errno!(EBUSY, "the file system is awaiting fsmount"))
             }
-            FsConfigState::Failed => {
-                return_errno_with_message!(Errno::EBUSY, "the file system configuration failed");
-            }
+            FsConfigState::Failed => Err(errno!(EBUSY, "the file system configuration failed")),
         }
     }
 
@@ -124,10 +122,7 @@ impl FsConfigFile {
             FsConfigState::Configuring => match key {
                 "source" => {
                     if config.source.is_some() {
-                        return_errno_with_message!(
-                            Errno::EINVAL,
-                            "the source is already specified"
-                        );
+                        return Err(errno!(EINVAL, "the source is already specified"));
                     }
                     config.source = Some(value.to_string());
                     Ok(())
@@ -144,11 +139,9 @@ impl FsConfigFile {
                 Ok(())
             }
             FsConfigState::AwaitingMount(_) => {
-                return_errno_with_message!(Errno::EBUSY, "the file system is awaiting fsmount");
+                Err(errno!(EBUSY, "the file system is awaiting fsmount"))
             }
-            FsConfigState::Failed => {
-                return_errno_with_message!(Errno::EBUSY, "the file system configuration failed");
-            }
+            FsConfigState::Failed => Err(errno!(EBUSY, "the file system configuration failed")),
         }
     }
 
@@ -160,7 +153,7 @@ impl FsConfigFile {
     pub(crate) fn create_fs(&self, ctx: &Context) -> Result<()> {
         let mut config = self.config.lock();
         if !matches!(&config.state, FsConfigState::Configuring) {
-            return_errno_with_message!(Errno::EBUSY, "the file system has already been created");
+            return Err(errno!(EBUSY, "the file system has already been created"));
         }
 
         let result = (|| {
@@ -197,16 +190,13 @@ impl FsConfigFile {
         let fs_and_root = match &config.state {
             FsConfigState::AwaitingMount(fs_and_root) => fs_and_root.clone(),
             FsConfigState::Configuring => {
-                return_errno_with_message!(Errno::EINVAL, "the file system is not created");
+                return Err(errno!(EINVAL, "the file system is not created"));
             }
             FsConfigState::Reconfiguring(_) => {
-                return_errno_with_message!(
-                    Errno::EBUSY,
-                    "a detached mount has already been created"
-                );
+                return Err(errno!(EBUSY, "a detached mount has already been created"));
             }
             FsConfigState::Failed => {
-                return_errno_with_message!(Errno::EBUSY, "the file system configuration failed");
+                return Err(errno!(EBUSY, "the file system configuration failed"));
             }
         };
 
@@ -228,7 +218,7 @@ impl FsConfigFile {
     pub(crate) fn reconfigure_fs(&self, ctx: &Context) -> Result<()> {
         let mut config = self.config.lock();
         let FsConfigState::Reconfiguring(fs) = &config.state else {
-            return_errno_with_message!(Errno::EBUSY, "the file system is not reconfiguring");
+            return Err(errno!(EBUSY, "the file system is not reconfiguring"));
         };
         let fs = fs.clone();
 
@@ -300,8 +290,9 @@ impl DetachedMountFile {
         let root_path = Path::new_root(mount.clone());
         Self {
             mount,
-            // Reference: <https://elixir.bootlin.com/linux/v7.0/source/fs/namespace.c#L4497>.
-            common: FileCommon::new(root_path, AccessMode::O_RDONLY, StatusFlags::empty()),
+            // `DetachedMountFile` is opened with `O_PATH` by default.
+            // Reference: <https://elixir.bootlin.com/linux/v7.0/source/fs/namespace.c#L4497-L4498>.
+            common: FileCommon::new(root_path, AccessMode::O_RDONLY, StatusFlags::O_PATH),
         }
     }
 
@@ -324,28 +315,27 @@ impl FileLike for DetachedMountFile {
 
     fn dump_proc_fdinfo(self: Arc<Self>, fd_flags: FdFlags) -> Box<dyn Display> {
         struct FdInfo {
-            access_mode: AccessMode,
-            status_flags: StatusFlags,
+            inner: Arc<DetachedMountFile>,
             fd_flags: FdFlags,
         }
 
         impl Display for FdInfo {
             fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-                let mut flags = self.status_flags.bits() | self.access_mode as u32;
+                let common = &self.inner.common;
+                let mut flags = common.status_flags().bits() | common.access_mode() as u32;
                 if self.fd_flags.contains(FdFlags::CLOEXEC) {
                     flags |= CreationFlags::O_CLOEXEC.bits();
                 }
 
                 writeln!(f, "pos:\t{}", 0)?;
                 writeln!(f, "flags:\t0{:o}", flags)?;
-                writeln!(f, "mnt_id:\t{}", AnonInodeFs::mount_node().id())?;
-                writeln!(f, "ino:\t{}", AnonInodeFs::shared_inode().ino())
+                writeln!(f, "mnt_id:\t{}", common.path().mount_node().id())?;
+                writeln!(f, "ino:\t{}", common.path().inode().ino())
             }
         }
 
         Box::new(FdInfo {
-            access_mode: self.common.access_mode(),
-            status_flags: self.common.status_flags(),
+            inner: self,
             fd_flags,
         })
     }

@@ -360,10 +360,10 @@ fn setup_heimdall(
 /// auto-named `vda`, `vdb`, ... in probe order).
 fn collect_members() -> Result<Vec<Arc<dyn aster_block::BlockDevice>>> {
     let Some(members_arg) = RAID_MEMBERS.get() else {
-        return_errno_with_message!(
-            Errno::EINVAL,
+        return Err(errno!(
+            EINVAL,
             "the RAID-1 member disks are not configured (set 'raid.members=<name>,...')"
-        );
+        ));
     };
 
     let member_names: Vec<&str> = members_arg
@@ -377,7 +377,7 @@ fn collect_members() -> Result<Vec<Arc<dyn aster_block::BlockDevice>>> {
     let mut members = Vec::with_capacity(member_names.len());
     for name in &member_names {
         let Some(device) = all_devices.iter().find(|device| device.name() == *name) else {
-            return_errno_with_message!(Errno::ENOENT, "a RAID-1 member disk is missing");
+            return Err(errno!(ENOENT, "a RAID-1 member disk is missing"));
         };
         members.push(device.clone());
     }

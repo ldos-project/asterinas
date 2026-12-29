@@ -18,7 +18,7 @@ use x86_64::registers::{
 use crate::{
     arch::{
         irq::HwIrqLine,
-        trap::{RawUserContext, TrapFrame},
+        trap::{self, TrapFrame},
     },
     cpu::PrivilegeLevel,
     debug,
@@ -59,7 +59,7 @@ pub const USER_MODIFIABLE_RFLAGS: usize = (RFlags::CARRY_FLAG.bits()
 #[repr(C)]
 #[derive(Clone, Debug)]
 pub struct UserContext {
-    user_context: RawUserContext,
+    trap_frame: TrapFrame,
     exception: Option<CpuException>,
 }
 
@@ -67,23 +67,27 @@ impl Default for UserContext {
     fn default() -> Self {
         // RFLAGS bit 1 is reserved, and Linux always sets it to 1 on x86.
         // Set the interrupt flag to enable the reception of external interrupts in user mode.
-        // Set the ID flag to indicate that the CPU supports the CPUID instruction.
-        const USER_MODE_INITIAL_RFLAGS: usize =
-            (1 << 1) | (RFlags::INTERRUPT_FLAG.bits() | RFlags::ID.bits()) as usize;
+        const USER_MODE_INITIAL_RFLAGS: usize = (1 << 1) | RFlags::INTERRUPT_FLAG.bits() as usize;
 
         Self {
-            user_context: RawUserContext {
+            trap_frame: TrapFrame {
                 general: GeneralRegs::default(),
-                rflags: USER_MODE_INITIAL_RFLAGS,
                 trap_num: 0,
                 error_code: 0,
+                rip: 0,
+                cs: trap::USER_CS_VALUE,
+                rflags: USER_MODE_INITIAL_RFLAGS,
+                rsp: 0,
+                ss: trap::USER_SS_VALUE,
             },
             exception: None,
         }
     }
 }
 
-/// General registers.
+/// General-purpose registers, excluding `rsp`.
+///
+/// Use [`UserContext::rsp`] and [`UserContext::rip`] to access `rsp` and `rip`.
 #[expect(missing_docs)]
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -95,7 +99,6 @@ pub struct GeneralRegs {
     pub rsi: usize,
     pub rdi: usize,
     pub rbp: usize,
-    pub rsp: usize,
     pub r8: usize,
     pub r9: usize,
     pub r10: usize,
@@ -104,7 +107,6 @@ pub struct GeneralRegs {
     pub r13: usize,
     pub r14: usize,
     pub r15: usize,
-    pub rip: usize,
 }
 
 /// The user-mode FS base register.
@@ -329,12 +331,12 @@ impl UserContext {
 
     /// Returns a reference to the general registers.
     pub fn general_regs(&self) -> &GeneralRegs {
-        &self.user_context.general
+        &self.trap_frame.general
     }
 
     /// Returns a mutable reference to the general registers.
     pub fn general_regs_mut(&mut self) -> &mut GeneralRegs {
-        &mut self.user_context.general
+        &mut self.trap_frame.general
     }
 
     /// Takes the CPU exception out.
@@ -346,7 +348,7 @@ impl UserContext {
 
     /// Gets the value of the RFLAGS register.
     pub fn rflags(&self) -> usize {
-        self.user_context.rflags
+        self.trap_frame.rflags
     }
 
     /// Sets the value of the RFLAGS register.
@@ -354,91 +356,97 @@ impl UserContext {
     /// We only allow the setting or clearing of the bits in [`USER_MODIFIABLE_RFLAGS`].
     /// Any other bits will be ignored and will remain unchanged.
     pub fn set_rflags(&mut self, rflags: usize) {
-        self.user_context.rflags = (self.user_context.rflags & !USER_MODIFIABLE_RFLAGS)
-            | (rflags & USER_MODIFIABLE_RFLAGS);
+        self.trap_frame.rflags =
+            (self.trap_frame.rflags & !USER_MODIFIABLE_RFLAGS) | (rflags & USER_MODIFIABLE_RFLAGS);
+    }
+
+    /// Gets the value of the `rsp` register.
+    pub fn rsp(&self) -> usize {
+        self.trap_frame.rsp
+    }
+
+    /// Sets the value of the `rsp` register.
+    pub fn set_rsp(&mut self, rsp: usize) {
+        self.trap_frame.rsp = rsp;
+    }
+
+    /// Gets the value of the `rip` register.
+    pub fn rip(&self) -> usize {
+        self.trap_frame.rip
+    }
+
+    /// Sets the value of the `rip` register.
+    pub fn set_rip(&mut self, rip: usize) {
+        self.trap_frame.rip = rip;
     }
 }
 
 impl UserContextApiInternal for UserContext {
-    fn execute<T: UserModeHooks>(&mut self, hooks: &T) -> ReturnReason {
-        const SYSCALL_TRAPNUM: usize = 0x100;
+    // This method must be inlined. See `trap::syscall::run_user_mode` for the reason.
+    #[inline(always)]
+    fn run(&mut self, irq_guard: &DisabledLocalIrqGuard) {
+        // SAFETY: `trap_frame` is private to this module, and its `cs`, `ss`, and `rflags`
+        // always meet the requirements of `run_user_mode`:
+        //  - `UserContext::default` sets `cs` and `ss` to the user segment selectors
+        //    and sets IF in `rflags`, leaving IOPL cleared.
+        //  - No method of `UserContext` changes `cs` or `ss`,
+        //    and `set_rflags` changes only the bits in `USER_MODIFIABLE_RFLAGS`.
+        //  - On a trap, the CPU or `syscall_entry` saves the values from user mode.
+        //    These are the user segment selectors and an `rflags` with IF set and IOPL cleared,
+        //    since user code cannot clear IF or change IOPL.
+        unsafe { trap::syscall::run_user_mode(&mut self.trap_frame, irq_guard) };
+    }
 
-        // Return when it is syscall or cpu exception type is Fault or Trap.
-        loop {
-            crate::task::scheduler::might_preempt();
+    fn handle_trap<H: UserModeHooks>(
+        &mut self,
+        hooks: &H,
+        irq_guard: DisabledLocalIrqGuard,
+    ) -> Option<ReturnReason> {
+        // Check for system calls first because they are the most frequent traps.
+        if self.trap_frame.trap_num == trap::syscall::SYSCALL_TRAP_NUM {
+            drop(irq_guard);
+            return Some(ReturnReason::UserSyscall);
+        }
 
-            let irq_guard = crate::irq::disable_local();
-            hooks.pre_user_run(&irq_guard);
-            self.user_context.run(&irq_guard);
-
-            let exception =
-                CpuException::new(self.user_context.trap_num, self.user_context.error_code);
-            match exception {
-                #[cfg(feature = "cvm_guest")]
-                Some(CpuException::VirtualizationException) => {
-                    let ve_handler = VirtualizationExceptionHandler::new();
-                    // Check out the doc of `VirtualizationExceptionHandler::new` to
-                    // see why IRQs must enabled _after_ instantiating a `VirtualizationExceptionHandler`.
-                    drop(irq_guard);
-                    ve_handler.handle(self);
-                }
-                Some(exception) if exception.type_().is_fault_or_trap() => {
-                    drop(irq_guard);
-                    self.exception = Some(exception);
-                    return ReturnReason::UserException;
-                }
-                Some(exception) => {
-                    panic!(
-                        "Cannot handle user CPU exception: {:?}; trapframe: {:?}",
-                        exception,
-                        self.as_trap_frame()
-                    );
-                }
-                None if self.user_context.trap_num == SYSCALL_TRAPNUM => {
-                    drop(irq_guard);
-                    return ReturnReason::UserSyscall;
-                }
-                None => {
-                    call_irq_callback_functions(
-                        &self.as_trap_frame(),
-                        &HwIrqLine::new(self.as_trap_frame().trap_num as u8),
-                        PrivilegeLevel::User,
-                    );
-                    drop(irq_guard);
-                }
+        let exception = CpuException::new(self.trap_frame.trap_num, self.trap_frame.error_code);
+        match exception {
+            #[cfg(feature = "cvm_guest")]
+            Some(CpuException::VirtualizationException) => {
+                let ve_handler = VirtualizationExceptionHandler::new();
+                // Check out the doc of `VirtualizationExceptionHandler::new` to
+                // see why IRQs must enabled _after_ instantiating a `VirtualizationExceptionHandler`.
+                drop(irq_guard);
+                ve_handler.handle(self);
             }
-
-            if hooks.has_kernel_event() {
-                break ReturnReason::KernelEvent;
+            Some(exception) if exception.type_().is_fault_or_trap() => {
+                drop(irq_guard);
+                self.exception = Some(exception);
+                return Some(ReturnReason::UserException);
+            }
+            Some(exception) => {
+                panic!(
+                    "Cannot handle user CPU exception: {:?}; trapframe: {:?}",
+                    exception,
+                    self.as_trap_frame()
+                );
+            }
+            None => {
+                call_irq_callback_functions(
+                    &self.as_trap_frame(),
+                    &HwIrqLine::new(self.trap_frame.trap_num as u8),
+                    PrivilegeLevel::User,
+                );
+                drop(irq_guard);
             }
         }
+
+        hooks
+            .has_kernel_event()
+            .then_some(ReturnReason::KernelEvent)
     }
 
     fn as_trap_frame(&self) -> TrapFrame {
-        TrapFrame {
-            rax: self.user_context.general.rax,
-            rbx: self.user_context.general.rbx,
-            rcx: self.user_context.general.rcx,
-            rdx: self.user_context.general.rdx,
-            rsi: self.user_context.general.rsi,
-            rdi: self.user_context.general.rdi,
-            rbp: self.user_context.general.rbp,
-            r8: self.user_context.general.r8,
-            r9: self.user_context.general.r9,
-            r10: self.user_context.general.r10,
-            r11: self.user_context.general.r11,
-            r12: self.user_context.general.r12,
-            r13: self.user_context.general.r13,
-            r14: self.user_context.general.r14,
-            r15: self.user_context.general.r15,
-            trap_num: self.user_context.trap_num,
-            error_code: self.user_context.error_code,
-            rip: self.user_context.general.rip,
-            cs: 0,
-            rflags: self.user_context.rflags,
-            rsp: self.user_context.general.rsp,
-            ss: 0,
-        }
+        self.trap_frame
     }
 }
 
@@ -543,13 +551,13 @@ macro_rules! cpu_context_impl_getter_setter {
                 #[doc = concat!("Gets the value of ", stringify!($field))]
                 #[inline(always)]
                 pub fn $field(&self) -> usize {
-                    self.user_context.general.$field
+                    self.trap_frame.general.$field
                 }
 
                 #[doc = concat!("Sets the value of ", stringify!(field))]
                 #[inline(always)]
                 pub fn $setter_name(&mut self, $field: usize) {
-                    self.user_context.general.$field = $field;
+                    self.trap_frame.general.$field = $field;
                 }
             )*
         }
@@ -564,7 +572,6 @@ cpu_context_impl_getter_setter!(
     [rsi, set_rsi],
     [rdi, set_rdi],
     [rbp, set_rbp],
-    [rsp, set_rsp],
     [r8, set_r8],
     [r9, set_r9],
     [r10, set_r10],
@@ -572,11 +579,10 @@ cpu_context_impl_getter_setter!(
     [r12, set_r12],
     [r13, set_r13],
     [r14, set_r14],
-    [r15, set_r15],
-    [rip, set_rip]
+    [r15, set_r15]
 );
 
-/// The FPU context of user task.
+/// The FPU context of a user task.
 ///
 /// This could be used for saving both legacy and modern state format.
 #[derive(Debug)]
@@ -626,6 +632,36 @@ impl FpuContext {
     pub fn as_bytes_mut(&mut self) -> &mut [u8] {
         &mut self.xsave_area.as_mut_bytes()[..self.area_size]
     }
+
+    /// Returns the legacy x87/SSE state area.
+    pub fn fxsave_area(&self) -> &FxSaveArea {
+        &self.xsave_area.fxsave_area
+    }
+
+    /// Returns a mutable reference to the legacy x87/SSE state area.
+    pub fn fxsave_area_mut(&mut self) -> &mut FxSaveArea {
+        &mut self.xsave_area.fxsave_area
+    }
+
+    /// Returns the XSAVE state-component flags.
+    ///
+    /// Returns `None` for a legacy FXSAVE context.
+    pub fn features(&self) -> Option<XStateFeatures> {
+        if self.area_size == size_of::<FxSaveArea>() {
+            return None;
+        }
+        Some(self.xsave_area.features)
+    }
+
+    /// Returns a mutable reference to the XSAVE state-component flags.
+    ///
+    /// Returns `None` for a legacy FXSAVE context.
+    pub fn features_mut(&mut self) -> Option<&mut XStateFeatures> {
+        if self.area_size == size_of::<FxSaveArea>() {
+            return None;
+        }
+        Some(&mut self.xsave_area.features)
+    }
 }
 
 impl Default for FpuContext {
@@ -659,7 +695,7 @@ impl Clone for FpuContext {
 #[derive(Clone, Copy, Debug, Pod)]
 struct XSaveArea {
     fxsave_area: FxSaveArea,
-    features: u64,
+    features: XStateFeatures,
     compaction: u64,
     reserved: [u64; 6],
     extended_state_area: [u8; MAX_XSAVE_AREA_SIZE - size_of::<FxSaveArea>() - 64],
@@ -674,9 +710,7 @@ impl XSaveArea {
         };
 
         let mut xsave_area = Self::new_zeroed();
-        // Set the initial values for the FPU context. Refer to Intel SDM, Table 10-1:
-        // "IA-32 and Intel® 64 Processor States Following Power-up, Reset, or INIT (Contd.)".
-        xsave_area.fxsave_area.control = 0x037F;
+        xsave_area.fxsave_area.control = X87_INITIAL_CONTROL_WORD;
         // Refer to Intel SDM, Volume 1, Section "x87 State". In the FXSAVE/XSAVE image the
         // `tag` field contains an abridged x87 Tag Word (FTW) - a compact (8-bit) encoding
         // used in saved/restore images. In this format, a bit value of 0 indicates the
@@ -685,7 +719,7 @@ impl XSaveArea {
         // abridged tag must be initialized to 0 to represent an empty register set.
         xsave_area.fxsave_area.tag = 0;
         xsave_area.fxsave_area.mxcsr = 0x1F80;
-        xsave_area.features = features;
+        xsave_area.features = XStateFeatures::from_bits_retain(features);
 
         xsave_area
     }
@@ -695,7 +729,7 @@ impl XSaveArea {
 #[repr(C)]
 #[repr(align(16))]
 #[derive(Clone, Copy, Debug, Pod)]
-struct FxSaveArea {
+pub struct FxSaveArea {
     control: u16,         // x87 FPU Control Word
     status: u16,          // x87 FPU Status Word
     tag: u8,              // x87 FPU Tag Byte (abridged format)
@@ -712,6 +746,31 @@ struct FxSaveArea {
     reserved2: [u32; 12], // Reserved
     reserved3: [u32; 12], // Software reserved
 }
+
+/// XSAVE state-component flags (`XSTATE_BV`).
+///
+/// Reference: <https://elixir.bootlin.com/linux/v6.16.5/source/arch/x86/include/asm/fpu/types.h#L133-L134>.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Pod)]
+pub struct XStateFeatures(u64);
+
+bitflags! {
+    impl XStateFeatures: u64 {
+        /// x87 floating-point state.
+        const X87 = 1 << 0;
+        /// SSE state.
+        const SSE = 1 << 1;
+
+        // Preserve extended state-component bits when updating the legacy state.
+        const _   = !0;
+    }
+}
+
+/// The initial x87 FPU control word.
+///
+/// Refer to Intel SDM, Table 10-1:
+/// "IA-32 and Intel® 64 Processor States Following Power-up, Reset, or INIT (Contd.)".
+pub const X87_INITIAL_CONTROL_WORD: u16 = 0x037f;
 
 /// The XSTATE features (user & supervisor) supported by the processor.
 static XSTATE_MAX_FEATURES: Once<u64> = Once::new();

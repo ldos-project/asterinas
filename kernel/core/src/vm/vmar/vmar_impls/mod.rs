@@ -38,7 +38,7 @@ use crate::vm::vmar::oqueues;
 use crate::{
     prelude::*,
     process::{INIT_STACK_SIZE, Process, ProcessVm, ResourceType},
-    vm::page_cache::Vmo,
+    vm::page_cache::VmoHandle,
 };
 
 /// The upper bound for allocations under the `MAP_32BIT` mmap flag.
@@ -235,15 +235,15 @@ impl Drop for RssDelta<'_> {
 
 /// A holder for a reverse mapping entry that is to be removed.
 ///
-/// This holds the [`Vmo`] object, so the lock guard for reverse mappings can
+/// This holds the [`VmoHandle`], so the lock guard for reverse mappings can
 /// have a correct lifetime (see [`Self::remove`]).
 #[must_use]
 struct RmapToRemove {
-    vmo: Option<Arc<Vmo>>,
+    vmo: Option<VmoHandle>,
 }
 
 impl RmapToRemove {
-    pub(self) fn new(vmo: Option<Arc<Vmo>>) -> Self {
+    pub(self) fn new(vmo: Option<VmoHandle>) -> Self {
         Self { vmo }
     }
 
@@ -288,7 +288,7 @@ impl VmarInner {
             .get_cur();
 
         if rlimit_as.saturating_sub(self.total_vm as u64) < expand_size as u64 {
-            return_errno_with_message!(Errno::ENOMEM, "the address space size limit is reached");
+            return Err(errno!(ENOMEM, "the address space size limit is reached"));
         }
         Ok(())
     }
@@ -303,7 +303,7 @@ impl VmarInner {
         {
             Ok(vm_mapping.map_to_addr())
         } else {
-            return_errno_with_message!(Errno::EFAULT, "the range must lie in a single mapping");
+            Err(errno!(EFAULT, "the range must lie in a single mapping"))
         }
     }
 
@@ -329,6 +329,7 @@ impl VmarInner {
                     vaddr: vm_mapping.map_to_addr(),
                     offset: vm_mapping.vmo().unwrap().offset(),
                     size: vm_mapping.map_size(),
+                    map_mode: vm_mapping.map_mode(),
                 },
             );
         }
@@ -381,6 +382,7 @@ impl VmarInner {
                     vaddr: vm_mapping.map_to_addr(),
                     offset: vm_mapping.vmo().unwrap().offset(),
                     size: vm_mapping.map_size(),
+                    map_mode: vm_mapping.map_mode(),
                 },
             );
         }
@@ -392,7 +394,8 @@ impl VmarInner {
         let vm_mapping = self.vm_mappings.remove(key)?;
         self.total_vm -= vm_mapping.map_size();
 
-        let rmap_to_remove = RmapToRemove::new(vm_mapping.vmo_for_rmap().cloned());
+        let rmap_to_remove =
+            RmapToRemove::new(vm_mapping.vmo_for_rmap().map(VmoHandle::clone_handle));
 
         Some((vm_mapping, rmap_to_remove))
     }
@@ -424,10 +427,10 @@ impl VmarInner {
             .next()
             .is_some()
         {
-            return_errno_with_message!(
-                Errno::EEXIST,
+            return Err(errno!(
+                EEXIST,
                 "the range contains pages that are already mapped"
-            );
+            ));
         }
 
         Ok(offset..(offset + size))
@@ -466,12 +469,15 @@ impl VmarInner {
                 self.insert_without_try_merge(vmar, right, rmap.as_deref_mut());
             }
 
+            // Keep the rmap lock until PTE removal and TLB synchronization finish
+            // so reclaim cannot mistake pages still mapped.
+            rss_delta.add(taken.rss_type(), -(taken.unmap(&vmar.vm_space) as isize));
+
             // Note that `rmap` must be dropped before `taken`. Otherwise,
             // there is a possibility of a deadlock because a device mapping
             // may attempt to access its reverse mappings in `Drop`.
             drop(rmap);
-
-            rss_delta.add(taken.rss_type(), -(taken.unmap(&vmar.vm_space) as isize));
+            drop(taken);
         }
 
         range
@@ -551,7 +557,7 @@ impl VmarInner {
             }
         }
 
-        return_errno_with_message!(Errno::ENOMEM, "no free region for mapping can be found");
+        Err(errno!(ENOMEM, "no free region for mapping can be found"))
     }
 
     /// Splits and unmaps the found mapping if the new size is smaller.
@@ -569,7 +575,7 @@ impl VmarInner {
         debug_assert_eq!(new_size % PAGE_SIZE, 0);
 
         if new_size == 0 {
-            return_errno_with_message!(Errno::EINVAL, "resizing a mapping to zero is invalid");
+            return Err(errno!(EINVAL, "resizing a mapping to zero is invalid"));
         }
 
         if new_size == old_size {
@@ -577,13 +583,13 @@ impl VmarInner {
         }
 
         if !is_userspace_vaddr_range(map_addr, new_size) {
-            return_errno_with_message!(Errno::EINVAL, "the address range is not in userspace");
+            return Err(errno!(EINVAL, "the address range is not in userspace"));
         }
 
         if new_size < old_size {
             // Shrink the mapping. The old mapping is larger.
             if map_addr.checked_add(old_size).is_none() {
-                return_errno_with_message!(Errno::EINVAL, "the address range overflows");
+                return Err(errno!(EINVAL, "the address range overflows"));
             }
             self.alloc_free_region_exact_truncate(
                 vmar,
@@ -597,19 +603,14 @@ impl VmarInner {
         // Expand the mapping. The old mapping is smaller.
         let old_map_end = map_addr + old_size;
         self.alloc_free_region_exact(old_map_end, new_size - old_size)
-            .map_err(|_| {
-                Error::with_message(
-                    Errno::ENOMEM,
-                    "the range contains pages that are already mapped",
-                )
-            })?;
+            .map_err(|_| errno!(ENOMEM, "the range contains pages that are already mapped",))?;
 
         let last_mapping = self.vm_mappings.find_one(&(old_map_end - 1)).unwrap();
         let last_mapping_addr = last_mapping.map_to_addr();
         debug_assert_eq!(last_mapping.map_end(), old_map_end);
 
         if !last_mapping.can_expand() {
-            return_errno_with_message!(Errno::EFAULT, "device mappings cannot be expanded");
+            return Err(errno!(EFAULT, "device mappings cannot be expanded"));
         }
 
         self.check_extra_size_fits_rlimit(new_size - old_size)?;

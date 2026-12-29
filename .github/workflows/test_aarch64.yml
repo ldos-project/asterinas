@@ -13,7 +13,8 @@
 
 # jobs:
 #   basic-test:
-#     runs-on: ubuntu-latest
+#     name: ${{ matrix.id }} (${{ matrix.runs_on }})
+#     runs-on: ${{ matrix.runs_on }}
 #     container:
 #       image: ldosproject/asterinas:0.19.0-ldos-20261214
 #       options: -v /dev:/dev --privileged
@@ -26,6 +27,7 @@
 #         - /usr/share/dotnet:/usr/share/dotnet
 #     strategy:
 #       matrix:
+#         runs_on: ['ubuntu-latest', 'ubuntu-24.04-arm']
 #         id: ['lint', 'compile']
 #       fail-fast: false
 #     steps:
@@ -38,9 +40,13 @@
 #         with:
 #           auto_test: 'general'
 #           arch: 'aarch64'
+#           restore_osdk_from_cache: true
+#           restore_kernel_from_cache: ${{ matrix.id == 'compile' }}
+#           save_builds_to_cache: ${{ matrix.id == 'compile' }}
 
 #   integration-test:
-#     runs-on: ubuntu-latest
+#     name: ${{ matrix.test_id }} (${{ matrix.runs_on }})
+#     runs-on: ${{ matrix.runs_on }}
 #     container:
 #       image: ldosproject/asterinas:0.19.0-ldos-20261214
 #       options: -v /dev:/dev --privileged
@@ -53,22 +59,25 @@
 #         - /usr/share/dotnet:/usr/share/dotnet
 #     strategy:
 #       matrix:
-#         include:
-#           - test_id: 'boot-release'
-#             release: true
-
-#           - test_id: 'conformance-release'
-#             release: true
+#         runs_on: ['ubuntu-latest', 'ubuntu-24.04-arm']
+#         test_id: ['boot', 'conformance']
+#         release: [true]
 #       fail-fast: false
 #     steps:
 #       - name: Free disk space
 #         # Remove unused packages from the host to save disk space.
 #         run: rm -rf /usr/lib/google-cloud-sdk/* /usr/local/lib/android/* /usr/share/dotnet/*
 #       - uses: actions/checkout@v4
-#       - name: Run integration tests ${{ (startsWith(matrix.test_id, 'conformance') && 'with LTP') || '' }}
+#       - name: Run ${{ matrix.test_id }} tests
 #         uses: ./.github/actions/test
 #         with:
-#           auto_test: ${{ (startsWith(matrix.test_id, 'boot') && 'boot') || 'conformance' }}
-#           release: ${{ !contains(matrix.release, 'false') }}
+#           auto_test: ${{ matrix.test_id }}
+#           release: ${{ matrix.release }}
 #           arch: 'aarch64'
+#           # GitHub-hosted ARM runners do not expose /dev/kvm.
+#           # https://github.com/actions/runner-images/issues/14062#issuecomment-5352403358
+#           enable_kvm: false
 #           conformance_test_suite: 'ltp'
+#           restore_osdk_from_cache: true
+#           restore_kernel_from_cache: true
+#           save_builds_to_cache: ${{ matrix.test_id == 'boot' }}

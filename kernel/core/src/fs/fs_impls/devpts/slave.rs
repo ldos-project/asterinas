@@ -3,11 +3,13 @@
 #![expect(dead_code)]
 #![expect(unused_variables)]
 
-use core::time::Duration;
+use core::{mem::ManuallyDrop, time::Duration};
 
-use super::{BLOCK_SIZE, DevPts, FIRST_SLAVE_INO};
+use device_id::MajorId;
+
+use super::{BLOCK_SIZE, DevPts, FIRST_SLAVE_INO, MAX_PTY_NUM};
 use crate::{
-    device::{Device, PtySlave},
+    device::{Device, PtyDriver, PtySlave, registry::char, tty::TtyDriver},
     fs::{
         file::{AccessMode, InodeMode, InodeType, PerOpenFileOps, StatusFlags, mkmod},
         vfs::{
@@ -22,6 +24,21 @@ use crate::{
 
 /// Same major number with Linux, the minor number is the index of slave.
 const SLAVE_MAJOR_NUM: u32 = 3;
+
+/// Reserves the minor range used by PTY slaves.
+///
+/// The registration describes the driver, not a particular devpts mount or an
+/// allocated PTY pair.
+pub(super) fn init() {
+    let _region = ManuallyDrop::new(
+        char::acquire_region(
+            MajorId::new(PtyDriver::DEVICE_MAJOR_ID as u16),
+            0..MAX_PTY_NUM as u32,
+            "pts",
+        )
+        .unwrap(),
+    );
+}
 
 /// Pty slave inode for the slave device.
 pub(crate) struct PtySlaveInode {
@@ -76,7 +93,7 @@ impl Inode for PtySlaveInode {
     }
 
     fn resize(&self, _self_dentry: &Dentry, new_size: usize) -> Result<()> {
-        Err(Error::new(Errno::EPERM))
+        Err(errno!(EPERM))
     }
 
     fn metadata(&self) -> Result<Metadata> {

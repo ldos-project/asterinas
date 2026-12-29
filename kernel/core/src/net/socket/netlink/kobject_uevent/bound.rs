@@ -4,7 +4,10 @@ use super::message::UeventMessage;
 use crate::{
     events::IoEvents,
     net::socket::{
-        netlink::{NetlinkSocketAddr, common::BoundNetlink, options::NetlinkOptionSet},
+        netlink::{
+            GroupIdSet, NETLINK_DEFAULT_MEM_LIMIT, NetlinkSocketAddr, common::BoundNetlink,
+            options::NetlinkOptionSet,
+        },
         util::{RecvFlags, RecvOutput, SendFlags, datagram_common},
     },
     prelude::*,
@@ -15,7 +18,6 @@ pub(super) type BoundNetlinkUevent = BoundNetlink<UeventMessage>;
 
 impl datagram_common::Bound for BoundNetlinkUevent {
     type Endpoint = NetlinkSocketAddr;
-    type SendOptions = NetlinkOptionSet;
 
     fn local_endpoint(&self) -> Self::Endpoint {
         self.handle.addr()
@@ -33,6 +35,14 @@ impl datagram_common::Bound for BoundNetlinkUevent {
         self.remote_addr = *endpoint;
     }
 
+    fn check_io_events(&self) -> IoEvents {
+        self.check_io_events_common()
+    }
+}
+
+impl datagram_common::SendRecv for BoundNetlinkUevent {
+    type SendOptions = NetlinkOptionSet;
+
     fn try_send(
         &self,
         reader: &mut dyn MultiRead,
@@ -45,16 +55,28 @@ impl datagram_common::Bound for BoundNetlinkUevent {
             warn!("unsupported flags: {:?}", flags);
         }
 
-        if *remote != NetlinkSocketAddr::new_unspecified() {
-            return_errno_with_message!(
-                Errno::ECONNREFUSED,
-                "sending uevent messages to user space is not supported"
-            );
+        if *remote == NetlinkSocketAddr::new_unspecified() {
+            // FIXME: How to deal with sending message to kernel socket?
+            // Here we simply ignore the message and return the message length.
+            return Ok(reader.sum_lens());
         }
 
-        // FIXME: How to deal with sending message to kernel socket?
-        // Here we simply ignore the message and return the message length.
-        Ok(reader.sum_lens())
+        // Select only the lowest set group bit.
+        let dst_groups = GroupIdSet::new(remote.groups().as_u32().isolate_lowest_one());
+        let dst_port = remote.port();
+
+        let length = reader.sum_lens();
+        if length > NETLINK_DEFAULT_MEM_LIMIT {
+            return Err(errno!(EMSGSIZE, "the message is too large"));
+        }
+
+        // Include the destination group in the source address.
+        let sender_port = self.handle.port();
+        let src_addr = NetlinkSocketAddr::new(sender_port, dst_groups);
+        let message = UeventMessage::read_from(reader, length, src_addr)?;
+        self.handle.send(dst_port, dst_groups, message)?;
+
+        Ok(length)
     }
 
     fn try_recv(
@@ -79,9 +101,5 @@ impl datagram_common::Bound for BoundNetlinkUevent {
             let output = RecvOutput::new_for_packet(flags, copied_len, response_len);
             Ok((should_dequeue, (output, remote)))
         })
-    }
-
-    fn check_io_events(&self) -> IoEvents {
-        self.check_io_events_common()
     }
 }
