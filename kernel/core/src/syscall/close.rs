@@ -27,8 +27,7 @@ pub(super) fn sys_close(raw_fd: RawFileDesc, ctx: &Context) -> Result<SyscallRet
     let fd = raw_fd.try_into()?;
     let closed_file = {
         let file_table = ctx.thread_local.borrow_file_table();
-<<<<<<< HEAD
-        let mut file_table_locked = file_table.unwrap().write();
+        let mut file_table_locked = file_table.write();
         let file = file_table_locked.get_file(fd)?;
 
         if file.as_socket_or_err().is_ok() {
@@ -42,13 +41,6 @@ pub(super) fn sys_close(raw_fd: RawFileDesc, ctx: &Context) -> Result<SyscallRet
             )?;
         }
 
-||||||| 419483529
-        let mut file_table_locked = file_table.unwrap().write();
-        let _ = file_table_locked.get_file(fd)?;
-=======
-        let mut file_table_locked = file_table.write();
-        let _ = file_table_locked.get_file(fd)?;
->>>>>>> bc0ae69cd57f22dac61cdbff9eccc4a80cb26847
         file_table_locked.close_file(fd).unwrap()
     };
 

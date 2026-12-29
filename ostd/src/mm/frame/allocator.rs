@@ -123,7 +123,6 @@ impl FrameAllocOptions {
             return InvalidArgsSnafu.fail();
         }
 <<<<<<< HEAD
-        let layout = Layout::from_size_align(nframes * PAGE_SIZE, PAGE_SIZE).unwrap();
         let segment = get_global_frame_allocator()
             .alloc(layout)
             .map(|start| {
@@ -131,7 +130,6 @@ impl FrameAllocOptions {
             })
             .context(NoMemorySnafu)?;
 ||||||| 419483529
-        let layout = Layout::from_size_align(nframes * PAGE_SIZE, PAGE_SIZE).unwrap();
         let segment = get_global_frame_allocator()
             .alloc(layout)
             .map(|start| {

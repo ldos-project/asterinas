@@ -58,9 +58,9 @@ pub(super) fn sys_sched_setattr(
     })?;
 
     Ok(SyscallReturn::Return(0))
-}
 <<<<<<< HEAD
 ||||||| 419483529
+}
 
 pub(super) fn update_sched_attr_with<T>(
     tid: Tid,
@@ -91,8 +91,8 @@ pub(super) fn update_sched_attr_with<T>(
     }
 
     f(thread.sched_attr())
-}
 =======
+}
 
 /// Checks whether the caller may use `policy`.
 ///
@@ -157,5 +157,5 @@ pub(super) fn update_sched_attr_with<T>(
     }
 
     f(thread.sched_attr())
-}
 >>>>>>> bc0ae69cd57f22dac61cdbff9eccc4a80cb26847
+}

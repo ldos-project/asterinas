@@ -16,13 +16,7 @@ use core::{
     num::NonZeroUsize,
     ops::Deref,
     ptr::NonNull,
-<<<<<<< HEAD
-    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
-||||||| 419483529
-    sync::atomic::AtomicBool,
-=======
-    sync::atomic::{AtomicBool, Ordering},
->>>>>>> bc0ae69cd57f22dac61cdbff9eccc4a80cb26847
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering}, sync::atomic::{AtomicBool, Ordering},
 };
 
 use kernel_stack::KernelStack;
@@ -373,13 +367,9 @@ impl TaskOptions {
             ctx: SyncUnsafeCell::new(ctx),
             kstack,
             switched_to_cpu: AtomicBool::new(false),
-<<<<<<< HEAD
             is_exited: AtomicBool::new(false),
             id: NonZeroUsize::new(NEXT_TASK_ID.fetch_add(1, Ordering::Relaxed)).unwrap(),
-||||||| 419483529
-=======
             started: AtomicBool::new(false),
->>>>>>> bc0ae69cd57f22dac61cdbff9eccc4a80cb26847
             schedule_info: TaskScheduleInfo {
                 cpu: AtomicCpuId::default(),
             },

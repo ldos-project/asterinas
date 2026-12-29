@@ -128,13 +128,11 @@ pub(super) unsafe fn after_switching_to() {
             context.as_ref().unwrap().load();
         });
     }
-
 ||||||| 419483529
 =======
     // SAFETY: `switch_to_task` leaves IRQs disabled and forgets its guard. This function
     // takes over re-enabling them once the scheduling cleanup is complete.
     let irq_guard = unsafe { DisabledLocalIrqGuard::assume_disabled() };
-
 >>>>>>> bc0ae69cd57f22dac61cdbff9eccc4a80cb26847
     // Release the previous task.
     let prev = PREVIOUS_TASK_PTR.load().as_ptr();

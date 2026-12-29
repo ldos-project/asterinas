@@ -195,27 +195,11 @@ pub(crate) enum VmoCommitError {
 }
 
 impl VmoCommitError {
-<<<<<<< HEAD
-    /// Returns the page index whose commit is pending on I/O or initialization.
-    pub(crate) fn pending_index(self) -> Result<usize> {
-||||||| 419483529
-    /// Returns the page index whose commit is pending on I/O or initialization.
-    pub(crate) fn pending_index(&self) -> Result<usize> {
-=======
     /// Returns the page index whose commit is pending on I/O.
-    pub(crate) fn pending_index(&self) -> Result<usize> {
->>>>>>> bc0ae69cd57f22dac61cdbff9eccc4a80cb26847
+    pub(crate) fn pending_index(self) -> Result<usize> {
         match self {
-<<<<<<< HEAD
-            Self::NeedIo { index } | Self::WaitUntilInit { index, .. } => Ok(index),
+            Self::NeedIo { index } => Ok(index),
             Self::Err(e) => Err(e),
-||||||| 419483529
-            Self::NeedIo { index } | Self::WaitUntilInit { index, .. } => Ok(*index),
-            Self::Err(e) => Err(*e),
-=======
-            Self::NeedIo { index } => Ok(*index),
-            Self::Err(e) => Err(*e),
->>>>>>> bc0ae69cd57f22dac61cdbff9eccc4a80cb26847
         }
     }
 }

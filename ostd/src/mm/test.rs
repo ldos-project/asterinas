@@ -18,14 +18,9 @@ use crate::{
 };
 
 mod io {
-<<<<<<< HEAD
     use core::assert_matches;
-
-||||||| 419483529
-=======
     use ostd_pod::IntoBytes;
 
->>>>>>> bc0ae69cd57f22dac61cdbff9eccc4a80cb26847
     use super::*;
 
     /// A dummy Pod struct for testing complex types.
