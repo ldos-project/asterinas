@@ -10,7 +10,7 @@
 
 [raid]
 # Member disks of the RAID-1 device, in logical-index order.
-members = ["vdd", "vde", "vdf"]
+members = ["vde", "vdf", "vdg"]
 # Read-selection policy: roundrobin, linnos, linnos_plus, decision_tree, or userspace.
 selection = "roundrobin"
 # Admission policy: heimdall. Not specified means no admission policy.
@@ -29,7 +29,7 @@ hugepaged_enabled = false
 
 [data_capture]
 # Block device that captured OQueue data is written to.
-device = "vdg"
+device = "vdh"
 # Sync captured data to the device every N ms. Not specified means no periodic sync.
 # sync_period = 1000
 

@@ -6,7 +6,7 @@ use atomic_integer_wrapper::define_atomic_version_of_integer_like_type;
 use device_id::DeviceId;
 
 use super::inode::Inode;
-use crate::prelude::*;
+use crate::{prelude::*, vm::page_cache::ErrorRecord};
 
 /// Common interface implemented by each concrete file system instance.
 pub(crate) trait FileSystem: Any + Sync + Send {
@@ -20,6 +20,14 @@ pub(crate) trait FileSystem: Any + Sync + Send {
 
     /// Syncs the file system.
     fn sync(&self) -> Result<()>;
+
+    /// Returns this filesystem's aggregate writeback error record, if exposed.
+    ///
+    /// The record's presence and identity must remain stable for the filesystem's lifetime.
+    /// Open file descriptions retain observers sampled from this record for later `syncfs` calls.
+    fn error_record(&self) -> Option<&ErrorRecord> {
+        None
+    }
 
     /// Returns the root inode of this file system.
     ///
@@ -47,6 +55,13 @@ pub(crate) trait FileSystem: Any + Sync + Send {
         // TODO: Remove the default empty implementation in the future.
         warn!("setting file system flags is not implemented");
         Ok(())
+    }
+
+    /// Returns the filesystem-specific options for display.
+    ///
+    /// Returns `None` if there are no options to report.
+    fn options(&self) -> Option<String> {
+        None
     }
 
     /// Returns the FS event subscriber stats of this file system.

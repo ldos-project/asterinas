@@ -136,7 +136,7 @@ mod tests {
             .build()
             .unwrap(),
         );
-        task.run();
+        task.start();
 
         while !switched.load(Ordering::Acquire) {
             Task::yield_now();

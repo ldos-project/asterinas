@@ -42,6 +42,10 @@ pub(crate) unsafe fn late_init_on_bsp() {
 
     irq::chip::init();
 
+    // SAFETY: This is called once on the BSP with local IRQs disabled, after trap
+    // handling is initialized and before timer interrupts can occur.
+    unsafe { timer::init_on_bsp() };
+
     // SAFETY: We're on the BSP and we're ready to boot all APs.
     unsafe { crate::boot::smp::boot_all_aps() };
 
@@ -49,6 +53,8 @@ pub(crate) unsafe fn late_init_on_bsp() {
     // 1. All the system device memory have been removed from the builder.
     // 2. LoongArch platforms do not have port I/O.
     unsafe { crate::io::init(io_mem_builder) };
+
+    power::init();
 }
 
 /// Initializes application-processor-specific state.
@@ -56,9 +62,9 @@ pub(crate) unsafe fn late_init_on_bsp() {
 /// # Safety
 ///
 /// 1. This function must be called only once on each application processor.
-/// 2. This function must be called after the BSP's call to [`late_init_on_bsp`]
-///    and before any other architecture-specific code in this module is called
-///    on this AP.
+/// 2. This function must be called after the BSP's call to [`late_init_on_bsp`],
+///    after the AP's call to [`trap::init_on_cpu`], and before any other
+///    architecture-specific code in this module is called on this AP.
 pub(crate) unsafe fn init_on_ap() {
     unimplemented!()
 }

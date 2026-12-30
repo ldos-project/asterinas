@@ -3,7 +3,7 @@
 //! Mount construction: the one-shot preparation of an overlay filesystem's
 //! published state.
 //!
-//! Construction runs once per mount, before the overlay filesystem object
+//! Construction runs once per mount operation, before the overlay filesystem object
 //! is published: options are parsed, the original roots are resolved and
 //! validated, the upper/workdir pair is claimed, the layer stack is built,
 //! the staging workspace is prepared, upper-filesystem capabilities are
@@ -17,7 +17,7 @@
 //! | [`layer_parts`] | the root resolution, the overlap checks, and the layer-stack build |
 //! | [`inuse`] | the exclusive upper/workdir claim and the overlay uuid |
 //! | [`capabilities`] | the upper-filesystem capability probes |
-//! | [`policy`] | the per-mount decisions settled after the probes, published as fixed state |
+//! | [`policy`] | the per-filesystem decisions settled after the probes, published as fixed state |
 
 #![short_vis_path::add(overlayfs)]
 
@@ -29,6 +29,8 @@ pub(in overlayfs) mod policy;
 
 // Re-exported so mutation paths can classify the mount's whiteout capability.
 pub(in overlayfs) use self::capabilities::WhiteoutCapability;
+// Re-exported so the inode and filesystem layers can read the settled fsync mode.
+pub(in overlayfs) use self::options::FsyncMode;
 // Re-exported so the identity policy can read the `xino` mode the mount parsed.
 pub(in overlayfs) use self::options::XinoMode;
 use self::{
@@ -49,17 +51,24 @@ use crate::{
 
 impl OverlayFs {
     pub(in overlayfs) fn new(fs_creation_ctx: &FsCreationCtx) -> Result<Arc<Self>> {
-        let options = MountOptions::parse(fs_creation_ctx.args(), fs_creation_ctx.flags())?;
-        let ctx = fs_creation_ctx.ctx().ok_or_else(|| {
-            Error::with_message(Errno::EINVAL, "the overlay mount has no task context")
-        })?;
+        let mut options = MountOptions::parse(fs_creation_ctx.args(), fs_creation_ctx.flags())?;
+        let ctx = fs_creation_ctx
+            .ctx()
+            .ok_or_else(|| errno!(EINVAL, "the overlay mount has no task context"))?;
         let roots = MountRoots::resolve(ctx, &options)?;
         let is_effective_read_only = roots.is_effective_read_only(&options);
         let upper_workdir = roots.claim_upper_workdir(&options)?;
         let layer_stack = roots.into_layer_stack()?;
 
-        let xino_mode = options.xino_mode.unwrap_or(XinoMode::Auto);
+        if let Some(inuse_pair) = upper_workdir.as_ref() {
+            inuse_pair.check_workdir_compat()?;
+        }
+
+        options.settle_fsync(is_effective_read_only, &layer_stack)?;
+
         let xattr_namespace = options.xattr_namespace;
+        let redirect_dir_mode = options.effective_redirect_dir_mode();
+        let metacopy = options.is_metacopy_enabled();
 
         let mut upper_workdir_inuse = None;
         let mut upper_capabilities = None;
@@ -67,7 +76,6 @@ impl OverlayFs {
         let whiteout_cache;
 
         if let Some(mut inuse_pair) = upper_workdir {
-            let uuid_mode = options.uuid_mode.unwrap_or(UuidMode::Auto);
             if !is_effective_read_only {
                 inuse_pair.prepare_workdir()?;
 
@@ -75,24 +83,25 @@ impl OverlayFs {
                     UpperFilesystemCapabilities::probe(&inuse_pair, xattr_namespace)?;
                 // Whiteout suppression and the merge trust the reported type; no stat fallback.
                 if !capabilities.can_report_directory_type() {
-                    return_errno_with_message!(
-                        Errno::EOPNOTSUPP,
+                    return Err(errno!(
+                        EOPNOTSUPP,
                         "the upper filesystem cannot report directory entry types"
-                    );
+                    ));
                 }
-                let is_uuid_effective = capabilities.validate_uuid_support(uuid_mode)?;
+                let is_uuid_effective =
+                    capabilities.validate_uuid_support(options.requested_uuid_mode())?;
 
                 if is_uuid_effective {
                     match inuse_pair.persist_identity(xattr_namespace) {
                         Ok(persisted) => {
                             uuid = Some(persisted);
                         }
-                        Err(persist_err) => match uuid_mode {
+                        Err(persist_err) => match options.requested_uuid_mode() {
                             UuidMode::On => {
-                                return_errno_with_message!(
-                                    Errno::EOPNOTSUPP,
+                                return Err(errno!(
+                                    EOPNOTSUPP,
                                     "failed to persist the overlay uuid"
-                                );
+                                ));
                             }
                             UuidMode::Auto => {
                                 warn!(
@@ -103,6 +112,14 @@ impl OverlayFs {
                             UuidMode::Off | UuidMode::Null => {}
                         },
                     }
+                }
+
+                if options
+                    .fsync_mode
+                    .as_ref()
+                    .is_some_and(FsyncMode::is_volatile)
+                {
+                    inuse_pair.create_volatile_marker()?;
                 }
 
                 let whiteout_cache_for_mount = WhiteoutCache::with_shared_whiteout(
@@ -122,15 +139,17 @@ impl OverlayFs {
         }
 
         let policy = MountPolicy::assemble(
+            options,
             is_effective_read_only,
-            xattr_namespace,
             uuid,
             upper_capabilities,
+            redirect_dir_mode,
+            metacopy,
         );
 
         let anon_device_id = AnonDeviceId::acquire().ok_or_else(|| {
-            Error::with_message(
-                Errno::ENOSPC,
+            errno!(
+                ENOSPC,
                 "no anonymous device ID is available for the overlay mount",
             )
         })?;
@@ -138,7 +157,7 @@ impl OverlayFs {
         let identity = OverlayFs::new_identity_policy(
             anon_device_id,
             &layer_stack,
-            xino_mode,
+            policy.xino_mode(),
             is_effective_read_only,
             &policy,
         );
@@ -152,6 +171,7 @@ impl OverlayFs {
             upper_workdir_inuse,
             whiteout_cache,
             inodes,
+            rename_lock: Mutex::new(()),
             fs_event_stats: FsEventSubscriberStats::new(),
             self_weak: weak.clone(),
         });

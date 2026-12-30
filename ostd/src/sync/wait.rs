@@ -92,24 +92,40 @@ impl WaitQueue {
     /// Wakes up one waiting thread, if there is one at the point of time when this method is
     /// called, returning whether such a thread was woken up.
     pub fn wake_one(&self) -> bool {
-        self.wake_one_with(Waker::wake_up)
-    }
-
-    /// Wakes up and immediately switches to one waiting thread, if there is one at the point of
-    /// time when this method is called, returning whether such a thread was woken up.
-    pub fn switch_to_one(&self) -> bool {
-        self.wake_one_with(Waker::switch_to)
-    }
-
-    /// Wakes up one waiting thread, if there is one, using the given wake
-    /// strategy (e.g. [`Waker::wake_up`] or [`Waker::switch_to`]), returning
-    /// whether such a thread was woken up.
-    fn wake_one_with(&self, mut wake: impl FnMut(&Waker) -> bool) -> bool {
         // Fast path
         if self.is_empty() {
             return false;
         }
 
+        let mut wakers = self.wakers.lock();
+        let has_woken = loop {
+            let Some(waker) = wakers.pop_front() else {
+                break false;
+            };
+
+            if waker.wake_up() {
+                break true;
+            }
+        };
+        self.num_wakers
+            .store(wakers.len() as u32, Ordering::Release);
+
+        has_woken
+    }
+
+    /// Wakes up and immediately switches to one waiting thread, if there is one at the point of
+    /// time when this method is called, returning whether such a thread was woken up.
+    pub fn switch_to_one(&self) -> bool {
+        // Fast path
+        if self.is_empty() {
+            return false;
+        }
+
+        // TODO(amp, #400): This implementation is based on an OLD implementation of wake_one (pre 7f1023347) and can, in theory, live lock.
+        // If a wakers are continuously added, but are always stale (waker.switch_to() returns false) when this thread reaches them,
+        // This thread will loop indefinitely.
+        // The fix for wake_one put the wake operation inside the lock, but we don't want to do that for switch_to because it tries
+        // to immediately switch to a thread that by definition has a reference to this same WaitQueue.
         loop {
             let mut wakers = self.wakers.lock();
             let Some(waker) = wakers.pop_front() else {
@@ -119,7 +135,7 @@ impl WaitQueue {
             // Avoid holding lock when waking
             drop(wakers);
 
-            if wake(&waker) {
+            if waker.switch_to() {
                 return true;
             }
         }
@@ -132,23 +148,9 @@ impl WaitQueue {
             return 0;
         }
 
-        let mut num_woken = 0;
-
-        loop {
-            let mut wakers = self.wakers.lock();
-            let Some(waker) = wakers.pop_front() else {
-                break;
-            };
-            self.num_wakers.fetch_sub(1, Ordering::Release);
-            // Avoid holding lock when calling `wake_up`
-            drop(wakers);
-
-            if waker.wake_up() {
-                num_woken += 1;
-            }
-        }
-
-        num_woken
+        let mut wakers = self.wakers.lock();
+        self.num_wakers.store(0, Ordering::Release);
+        wakers.drain(..).filter(|waker| waker.wake_up()).count()
     }
 
     fn is_empty(&self) -> bool {

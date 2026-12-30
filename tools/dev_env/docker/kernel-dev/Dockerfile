@@ -28,6 +28,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     flex \
     libelf-dev \
     bison
+RUN --mount=type=cache,target=/root/.cache/nix install-aster-nix-pkg vdso /root/linux_vdso
 
 WORKDIR /tmp
 
@@ -112,6 +113,7 @@ RUN echo 'export ASTER_SCML=$(find /root/asterinas/book/src/kernel/linux-compati
 
 # Copy linux binaries
 COPY --from=build-linux /opt/linux_binary_cache /opt/linux_binary_cache
+# TODO: There may be two copies of the vdso at this point. Compare the nix based and docker builds and use the nix build
 ENV VDSO_LIBRARY_DIR="/opt/linux_binary_cache"
 
 # Add the path of Asterinas tools

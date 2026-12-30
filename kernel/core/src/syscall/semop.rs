@@ -57,14 +57,14 @@ fn do_sys_semtimedop(
     );
 
     let Ok(semid) = IpcId::try_from(semid.cast_unsigned()) else {
-        return_errno_with_message!(Errno::EINVAL, "non-positive semaphore IDs are invalid");
+        return Err(errno!(EINVAL, "non-positive semaphore IDs are invalid"));
     };
 
     if nsops == 0 {
-        return_errno_with_message!(Errno::EINVAL, "the number of operations is zero");
+        return Err(errno!(EINVAL, "the number of operations is zero"));
     }
     if nsops > SEMOPM {
-        return_errno_with_message!(Errno::E2BIG, "the number of operations exceeds SEMOPM");
+        return Err(errno!(E2BIG, "the number of operations exceeds SEMOPM"));
     }
 
     let user_space = ctx.user_space();
@@ -74,7 +74,7 @@ fn do_sys_semtimedop(
     }
 
     let ns_proxy = ctx.thread_local.borrow_ns_proxy();
-    let ipc_ns = ns_proxy.unwrap().ipc_ns();
+    let ipc_ns = ns_proxy.ipc_ns();
 
     sem_op(semid, semops, timeout, ipc_ns, ctx)?;
 

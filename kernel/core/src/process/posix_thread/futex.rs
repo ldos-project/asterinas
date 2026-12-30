@@ -85,7 +85,7 @@ pub(crate) fn futex_wait_bitset(
     );
 
     if bitset == 0 {
-        return_errno_with_message!(Errno::EINVAL, "at least one bit should be set");
+        return Err(errno!(EINVAL, "at least one bit should be set"));
     }
 
     let user_space = ctx.user_space();
@@ -111,18 +111,18 @@ pub(crate) fn futex_wait_bitset(
             .vmar()
             .handle_page_fault(&PageFaultInfo::new(futex_addr, VmPerms::READ))
             .map_err(|_| {
-                Error::with_message(
-                    Errno::EFAULT,
+                errno!(
+                    EFAULT,
                     "the page fault of the futex word cannot be resolved",
                 )
             })?;
     };
 
     if val != futex_val.cast_unsigned() {
-        return_errno_with_message!(
-            Errno::EAGAIN,
+        return Err(errno!(
+            EAGAIN,
             "the futex word does not contain the expected value"
-        );
+        ));
     }
 
     futex_bucket.add_item(futex_item);
@@ -130,7 +130,13 @@ pub(crate) fn futex_wait_bitset(
     // Release the lock.
     drop(futex_bucket);
 
-    let result = waiter.pause_timeout(&timeout.into());
+    let has_timeout = timeout.is_some();
+    let result = waiter
+        .pause_timeout(&timeout.into())
+        .map_err(|err| match err.error() {
+            Errno::ERESTARTSYS if has_timeout => errno!(EINTR, "futex wait was interrupted"),
+            _ => err,
+        });
 
     // If the futex wait operation was interrupted by a signal or timed out, the
     // `FutexItem` must be dequeued and dropped. Otherwise, malicious user programs
@@ -146,10 +152,7 @@ pub(crate) fn futex_wait_bitset(
         Err(err)
     } else {
         // Spurious wakeups. Return `EINTR` anyway.
-        return_errno_with_message!(
-            Errno::EINTR,
-            "the current thread is interrupted by a signal"
-        );
+        Err(errno!(EINTR, "a spurious wakeup occurs on the futex"))
     }
 }
 
@@ -173,7 +176,7 @@ pub(crate) fn futex_wake_bitset(
     );
 
     if bitset == 0 {
-        return_errno_with_message!(Errno::EINVAL, "at least one bit should be set");
+        return Err(errno!(EINVAL, "at least one bit should be set"));
     }
 
     let futex_key = FutexKey::new(futex_addr, bitset, &current_userspace!(), visibility)?;
@@ -340,8 +343,8 @@ pub(crate) fn futex_wake_op(
                 VmPerms::READ | VmPerms::WRITE,
             ))
             .map_err(|_| {
-                Error::with_message(
-                    Errno::EFAULT,
+                errno!(
+                    EFAULT,
                     "the page fault of the futex word cannot be resolved",
                 )
             })?;
@@ -462,7 +465,7 @@ pub(crate) fn futex_lock_pi(
             }
             let val: u32 = user_space.atomic_load(futex_addr)?;
             if val & FUTEX_TID_MASK == owner {
-                return_errno_with_message!(Errno::ESRCH, "the PI futex owner does not exist");
+                return Err(errno!(ESRCH, "the PI futex owner does not exist"));
             }
             continue;
         };
@@ -547,11 +550,9 @@ pub(crate) fn futex_trylock_pi(
     match acquired {
         PiAcquire::Acquired => Ok(()),
         PiAcquire::Owned(owner) if pid_table::pid_table_mut().get_thread(owner).is_none() => {
-            return_errno_with_message!(Errno::ESRCH, "the PI futex owner does not exist")
+            Err(errno!(ESRCH, "the PI futex owner does not exist"))
         }
-        PiAcquire::Owned(_) => {
-            return_errno_with_message!(Errno::EAGAIN, "the PI futex is owned by another thread")
-        }
+        PiAcquire::Owned(_) => Err(errno!(EAGAIN, "the PI futex is owned by another thread")),
     }
 }
 
@@ -579,10 +580,10 @@ pub(crate) fn futex_unlock_pi(
 
             loop {
                 if val & FUTEX_TID_MASK != tid {
-                    return_errno_with_message!(
-                        Errno::EPERM,
+                    return Err(errno!(
+                        EPERM,
                         "the PI futex is not owned by the current thread"
-                    );
+                    ));
                 }
                 match cmpxchg_futex_word(&user_space, futex_addr, val, new_val)? {
                     (_, true) => break,
@@ -719,10 +720,10 @@ fn try_acquire_pi(
                 PiAcquire::Acquired,
             )
         } else if owner == tid {
-            return_errno_with_message!(
-                Errno::EDEADLK,
+            return Err(errno!(
+                EDEADLK,
                 "the PI futex is already owned by the caller"
-            );
+            ));
         } else if val & FUTEX_WAITERS != 0 {
             return Ok(PiAcquire::Owned(owner));
         } else {
@@ -1081,10 +1082,10 @@ impl FutexKey {
         // boundary."
         // Reference: <https://man7.org/linux/man-pages/man2/futex.2.html>.
         if !addr.is_multiple_of(align_of::<u32>()) {
-            return_errno_with_message!(
-                Errno::EINVAL,
+            return Err(errno!(
+                EINVAL,
                 "the futex word is not aligned on a four-byte boundary"
-            );
+            ));
         }
 
         let identity = match visibility {
@@ -1225,8 +1226,7 @@ pub(crate) fn futex_op_and_flags_from_u32(bits: u32) -> Result<(FutexOp, FutexFl
 
     let flags = {
         let flags_bits = bits & FUTEX_FLAGS_MASK;
-        FutexFlags::from_bits(flags_bits)
-            .ok_or_else(|| Error::with_message(Errno::EINVAL, "invalid futex flags"))?
+        FutexFlags::from_bits(flags_bits).ok_or_else(|| errno!(EINVAL, "invalid futex flags"))?
     };
 
     Ok((op, flags))

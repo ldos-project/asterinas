@@ -7,10 +7,6 @@ edition.workspace = true
 
 [dependencies]
 int-to-c-enum.workspace = true
-lending-iterator.workspace = true
-# Pin nougat because lending-iterator is broken by the next version, but doesn't have the pin yet.
-nougat.workspace = true
-nougat-proc_macros.workspace = true
 
 [lints]
 workspace = true
