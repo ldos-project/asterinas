@@ -92,19 +92,6 @@ impl WaitQueue {
     /// Wakes up one waiting thread, if there is one at the point of time when this method is
     /// called, returning whether such a thread was woken up.
     pub fn wake_one(&self) -> bool {
-        self.wake_one_with(Waker::wake_up)
-    }
-
-    /// Wakes up and immediately switches to one waiting thread, if there is one at the point of
-    /// time when this method is called, returning whether such a thread was woken up.
-    pub fn switch_to_one(&self) -> bool {
-        self.wake_one_with(Waker::switch_to)
-    }
-
-    /// Wakes up one waiting thread, if there is one, using the given wake
-    /// strategy (e.g. [`Waker::wake_up`] or [`Waker::switch_to`]), returning
-    /// whether such a thread was woken up.
-    fn wake_one_with(&self, mut wake: impl FnMut(&Waker) -> bool) -> bool {
         // Fast path
         if self.is_empty() {
             return false;
@@ -115,33 +102,43 @@ impl WaitQueue {
             let Some(waker) = wakers.pop_front() else {
                 break false;
             };
-<<<<<<< HEAD
-            self.num_wakers.fetch_sub(1, Ordering::Release);
-            // Avoid holding lock when waking
-            drop(wakers);
-||||||| 419483529
-            self.num_wakers.fetch_sub(1, Ordering::Release);
-            // Avoid holding lock when calling `wake_up`
-            drop(wakers);
-=======
->>>>>>> bc0ae69cd57f22dac61cdbff9eccc4a80cb26847
 
-<<<<<<< HEAD
-            if wake(&waker) {
-                return true;
-||||||| 419483529
-            if waker.wake_up() {
-                return true;
-=======
             if waker.wake_up() {
                 break true;
->>>>>>> bc0ae69cd57f22dac61cdbff9eccc4a80cb26847
             }
         };
         self.num_wakers
             .store(wakers.len() as u32, Ordering::Release);
 
         has_woken
+    }
+
+    /// Wakes up and immediately switches to one waiting thread, if there is one at the point of
+    /// time when this method is called, returning whether such a thread was woken up.
+    pub fn switch_to_one(&self) -> bool {
+        // Fast path
+        if self.is_empty() {
+            return false;
+        }
+
+        // TODO(amp, #400): This implementation is based on an OLD implementation of wake_one (pre 7f1023347) and can, in theory, live lock.
+        // If a wakers are continuously added, but are always stale (waker.switch_to() returns false) when this thread reaches them,
+        // This thread will loop indefinitely.
+        // The fix for wake_one put the wake operation inside the lock, but we don't want to do that for switch_to because it tries
+        // to immediately switch to a thread that by definition has a reference to this same WaitQueue.
+        loop {
+            let mut wakers = self.wakers.lock();
+            let Some(waker) = wakers.pop_front() else {
+                return false;
+            };
+            self.num_wakers.fetch_sub(1, Ordering::Release);
+            // Avoid holding lock when waking
+            drop(wakers);
+
+            if waker.switch_to() {
+                return true;
+            }
+        }
     }
 
     /// Wakes up all waiting threads, returning the number of threads that were woken up.
