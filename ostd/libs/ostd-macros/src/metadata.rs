@@ -11,7 +11,9 @@ use proc_macro::Span;
 use proc_macro2::TokenStream;
 use quote::{ToTokens, quote};
 use serde_json::{Map, Value, json};
-use syn::{Attribute, Data, DeriveInput, Expr, Fields, Ident, Lit, Meta, visit::Visit};
+use syn::{
+    Attribute, Data, DeriveInput, Expr, Fields, GenericParam, Ident, Lit, Meta, Type, visit::Visit,
+};
 
 pub(crate) fn record_type(
     input: &DeriveInput,
@@ -132,6 +134,208 @@ pub(crate) fn format_visibility(visibility: &impl ToTokens) -> String {
     )
 }
 
+/// Emits an inventory entry that describes a type using compiler-resolved names.
+/// Type and const generic definitions cannot be submitted to inventory without a concrete
+/// instantiation; they remain named leaves when encountered in an OQueue schema.
+///
+/// Input:
+/// ```rust,ignore
+/// #[derive(OQueueTypeMetadata)]
+/// struct Packet { sequence: u32 }
+/// ```
+///
+/// Output:
+/// ```rust,ignore
+/// struct Packet { sequence: u32 }
+///
+/// #[cfg(not(baseline_asterinas))]
+/// const _: () = {
+///     fn describe() -> ::ostd::orpc::oqueue::metadata::TypeMetadata {
+///         ::ostd::orpc::oqueue::metadata::TypeMetadata {
+///             name: ::core::any::type_name::<Packet>(),
+///             docs: "",
+///             visibility: "",
+///             shape: ::ostd::orpc::oqueue::metadata::Shape::Fields(
+///                 ::ostd::orpc::oqueue::metadata::vec![
+///                     ::ostd::orpc::oqueue::metadata::Field {
+///                         name: "sequence",
+///                         type_name: ::core::any::type_name::<u32>(),
+///                         docs: "",
+///                         related_types: ::ostd::orpc::oqueue::metadata::vec![],
+///                     },
+///                 ],
+///             ),
+///             default_projection: None,
+///             aliases: ::ostd::orpc::oqueue::metadata::vec![],
+///         }
+///     }
+///     ::ostd::orpc::oqueue::metadata::inventory::submit! {
+///         ::ostd::orpc::oqueue::metadata::Registration { describe }
+///     }
+/// };
+/// ```
+pub(crate) fn runtime_registration(
+    input: &DeriveInput,
+    default_projection: Option<TokenStream>,
+) -> TokenStream {
+    if input
+        .generics
+        .params
+        .iter()
+        .any(|param| !matches!(param, GenericParam::Lifetime(_)))
+    {
+        return TokenStream::new();
+    }
+    let name = &input.ident;
+    let (_, type_generics, where_clause) = input.generics.split_for_impl();
+    let lifetimes = input.generics.params.iter().collect::<Vec<_>>();
+    let fn_generics = if lifetimes.is_empty() {
+        quote!()
+    } else {
+        quote!(<#(#lifetimes),*>)
+    };
+    let docs = docs(&input.attrs);
+    let visibility = format_visibility(&input.vis);
+    let shape = runtime_shape(&input.data);
+    let projection = default_projection.map_or_else(
+        || quote!(None),
+        |ty| quote!(Some(::core::any::type_name::<#ty>())),
+    );
+    let metadata = quote!(::ostd::orpc::oqueue::metadata);
+    quote! {
+        #[cfg(not(baseline_asterinas))]
+        const _: () = {
+            fn describe #fn_generics () -> #metadata::TypeMetadata #where_clause {
+                #metadata::TypeMetadata {
+                    name: ::core::any::type_name::<#name #type_generics>(),
+                    docs: #docs,
+                    visibility: #visibility,
+                    shape: #shape,
+                    default_projection: #projection,
+                    aliases: #metadata::vec![],
+                }
+            }
+            #metadata::inventory::submit! { #metadata::Registration { describe } }
+        };
+    }
+}
+
+/// Registers a projectable alias with its compiler-resolved target.
+pub(crate) fn runtime_alias(alias: &syn::ItemType) -> TokenStream {
+    if !alias.generics.params.is_empty() {
+        return TokenStream::new();
+    }
+    let name = &alias.ident;
+    let docs = docs(&alias.attrs);
+    let metadata = quote!(::ostd::orpc::oqueue::metadata);
+    quote! {
+        #[cfg(not(baseline_asterinas))]
+        const _: () = {
+            #metadata::inventory::submit! {
+                #metadata::AliasRegistration {
+                    name: concat!(module_path!(), "::", stringify!(#name)),
+                    docs: #docs,
+                    target: ::core::any::type_name::<#name>,
+                }
+            }
+        };
+    }
+}
+
+/// Converts a struct or enum body into a runtime metadata shape.
+///
+/// Input:
+/// ```rust,ignore
+/// enum State { Ready }
+/// ```
+///
+/// Output:
+/// ```rust,ignore
+/// ::ostd::orpc::oqueue::metadata::Shape::Cases(
+///     ::ostd::orpc::oqueue::metadata::vec![
+///         ::ostd::orpc::oqueue::metadata::Case {
+///             name: "Ready",
+///             docs: "",
+///             fields: ::ostd::orpc::oqueue::metadata::vec![],
+///         },
+///     ],
+/// )
+/// ```
+fn runtime_shape(data: &Data) -> TokenStream {
+    let metadata = quote!(::ostd::orpc::oqueue::metadata);
+    match data {
+        Data::Struct(data) => {
+            let fields = runtime_fields(&data.fields);
+            quote!(#metadata::Shape::Fields(#metadata::vec![#(#fields),*]))
+        }
+        Data::Enum(data) => {
+            let cases = data.variants.iter().map(|variant| {
+                let name = variant.ident.to_string();
+                let docs = docs(&variant.attrs);
+                let fields = runtime_fields(&variant.fields);
+                quote!(#metadata::Case {
+                    name: #name,
+                    docs: #docs,
+                    fields: #metadata::vec![#(#fields),*],
+                })
+            });
+            quote!(#metadata::Shape::Cases(#metadata::vec![#(#cases),*]))
+        }
+        Data::Union(_) => quote!(#metadata::Shape::Opaque),
+    }
+}
+
+/// Converts source fields into metadata entries with resolved type names.
+///
+/// Input:
+/// ```rust,ignore
+/// struct Packet { sequence: u32 }
+/// ```
+///
+/// Output:
+/// ```rust,ignore
+/// ::ostd::orpc::oqueue::metadata::Field {
+///     name: "sequence",
+///     type_name: ::core::any::type_name::<u32>(),
+///     docs: "",
+///     related_types: ::ostd::orpc::oqueue::metadata::vec![],
+/// }
+/// ```
+fn runtime_fields(fields: &Fields) -> Vec<TokenStream> {
+    let metadata = quote!(::ostd::orpc::oqueue::metadata);
+    fields
+        .iter()
+        .enumerate()
+        .map(|(index, field)| {
+            let name = field_name(index, field);
+            let ty = &field.ty;
+            let docs = docs(&field.attrs);
+            let related = related_types(ty);
+            quote!(#metadata::Field {
+                name: #name,
+                type_name: ::core::any::type_name::<#ty>(),
+                docs: #docs,
+                related_types: #metadata::vec![#(::core::any::type_name::<#related>()),*],
+            })
+        })
+        .collect()
+}
+
+fn related_types(ty: &Type) -> Vec<Type> {
+    struct RelatedTypes(Vec<Type>);
+
+    impl<'ast> Visit<'ast> for RelatedTypes {
+        fn visit_type(&mut self, ty: &'ast Type) {
+            self.0.push(ty.clone());
+            syn::visit::visit_type(self, ty);
+        }
+    }
+
+    let mut related = RelatedTypes(Vec::new());
+    syn::visit::visit_type(&mut related, ty);
+    related.0
+}
+
 pub(crate) fn module(attrs: &[Attribute]) -> Option<String> {
     attrs.iter().find_map(|attr| {
         if !attr.path().is_ident("oqueue_metadata") {
@@ -222,7 +426,7 @@ mod tests {
             format_type(&ty),
             "<crate::Message<'a> as crate::Projectable>::Projection",
         );
-        let ty: syn::Type = syn::parse_quote!(&'a [crate::Message; 2 + 2]);
+        let ty: Type = syn::parse_quote!(&'a [crate::Message; 2 + 2]);
         assert_eq!(format_type(&ty), "&'a [crate::Message; 2 + 2]");
         let vis: syn::Visibility = syn::parse_quote!(pub(in crate::submodule));
         assert_eq!(format_visibility(&vis), "pub(in crate::submodule)");

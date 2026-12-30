@@ -41,6 +41,13 @@ pub fn projectable_derive(input: TokenStream) -> TokenStream {
     default_projection::projectable_derive(input)
 }
 
+/// Records a type's structure for OQueue filesystem metadata.
+#[proc_macro_derive(OQueueTypeMetadata)]
+pub fn oqueue_type_metadata_derive(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as syn::DeriveInput);
+    metadata::runtime_registration(&input, None).into()
+}
+
 /// Accepts projection derives in baseline mode without generating OQueue code.
 #[proc_macro_derive(DefaultProjectionNoop, attributes(projection))]
 pub fn default_projection_noop_derive(_input: TokenStream) -> TokenStream {
@@ -828,5 +835,6 @@ pub fn projectable(_attr: TokenStream, input: TokenStream) -> TokenStream {
     }) {
         return error.into_compile_error().into();
     }
-    quote!(#alias).into()
+    let runtime = metadata::runtime_alias(&alias);
+    quote!(#alias #runtime).into()
 }

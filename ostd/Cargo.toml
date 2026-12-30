@@ -21,6 +21,7 @@ bitflags.workspace = true
 bitvec.workspace = true
 gimli.workspace = true
 id-alloc.workspace = true
+inventory.workspace = true
 inherit-methods-macro.workspace = true
 log.workspace = true
 minicbor.workspace = true
