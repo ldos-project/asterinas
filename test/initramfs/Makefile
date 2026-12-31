@@ -114,7 +114,10 @@ initramfs-boot-images: $(INITRAMFS_IMAGE) data-disk-images
 endif
 
 .PHONY: data-disk-images
-data-disk-images: $(EXT2_IMAGE) $(EXT4_IMAGE) $(EXFAT_IMAGE) $(CAPTURE_IMAGE)
+data-disk-images: $(EXT2_IMAGE) $(EXT4_IMAGE) $(EXFAT_IMAGE)
+ifeq ($(filter true,$(XFSTESTS_NEEDS_BLOCK_DEVICES) $(EROFSTEST_NEEDS_BLOCK_DEVICES)),)
+data-disk-images: $(CAPTURE_IMAGE)
+endif
 
 ifneq ($(TARGET_ARCH), loongarch64)
 data-disk-images: $(LTP_DEV_IMAGE) $(SSD_IMAGE)

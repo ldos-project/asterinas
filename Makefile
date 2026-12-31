@@ -277,6 +277,10 @@ CARGO_OSDK_BUILD_ARGS += $(foreach ARG, $(INITARGS), --init-args="$(ARG)")
 # Added after the Makefile's own kernel args and before `KCMDARGS`; on a repeated parameter the later
 # value wins. Errors are reported by `check_kcmd_config`, so only targets that build the kernel fail.
 KCMD_CONFIG_ARGS := $(shell python3 tools/kcmd_config.py $(KCMD_CONFIG) 2>/dev/null)
+ifneq ($(filter true,$(XFSTESTS_NEEDS_BLOCK_DEVICES) $(EROFSTEST_NEEDS_BLOCK_DEVICES)),)
+# The conformance disks occupy the usual RAID member slots.
+KCMD_CONFIG_ARGS := $(filter-out raid.% data_capture.%,$(KCMD_CONFIG_ARGS))
+endif
 CARGO_OSDK_BUILD_ARGS += $(foreach ARG, $(KCMD_CONFIG_ARGS), --kcmd-args="$(ARG)")
 
 # If KCMDARGS is set, it will be passed as kernel command line args. In the kernel you can access these via KCmdlineArg.

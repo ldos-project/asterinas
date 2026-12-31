@@ -75,7 +75,11 @@ fi
 # RAID_DEVICES=/dev/nvme0n1p1,/dev/nvme1n1p1,/dev/nvme2n1p1) to pass them directly to the guest.
 # If this variable is unset, fallback to use three disk images.
 # Else if any of the path is invalid, will throw an error and not launching QEMU.
-if [ -n "${RAID_DEVICES:-}" ]; then
+MARIPOSA_DISKS=on
+if [ "$XFSTESTS_NEEDS_BLOCK_DEVICES" = "true" ] || [ "$EROFSTEST_NEEDS_BLOCK_DEVICES" = "true" ] ||
+   [ "$1" = "riscv" ] || [ "$1" = "aarch64" ] || [ "$1" = "tdx" ]; then
+    MARIPOSA_DISKS=""
+elif [ -n "${RAID_DEVICES:-}" ]; then
     IFS=',' read -r RAID_DEV_0 RAID_DEV_1 RAID_DEV_2 RAID_DEV_EXTRA <<< "$RAID_DEVICES"
     if [ -z "$RAID_DEV_0" ] || [ -z "$RAID_DEV_1" ] || [ -z "$RAID_DEV_2" ] || [ -n "$RAID_DEV_EXTRA" ]; then
         echo "[$1] Error: RAID_DEVICES='$RAID_DEVICES' must be exactly three comma-separated paths." 1>&2
@@ -310,10 +314,12 @@ COMMON_QEMU_ARGS="\
     -drive if=none,format=raw,id=x0,file=./test/initramfs/build/ext2.img \
     -drive if=none,format=raw,id=x1,file=./test/initramfs/build/exfat.img \
     -drive if=none,format=raw,id=x2,file=./test/initramfs/build/ltp_dev.img \
+    ${MARIPOSA_DISKS:+\
     -drive if=none,format=raw,id=d0,file=./test/initramfs/build/capture.img \
     -drive if=none,format=raw,id=r0,file=$RAID_DEV_0,cache=$RAID_CACHE \
     -drive if=none,format=raw,id=r1,file=$RAID_DEV_1,cache=$RAID_CACHE \
     -drive if=none,format=raw,id=r2,file=$RAID_DEV_2,cache=$RAID_CACHE \
+    } \
     $EXT4_DRIVE_ARGS \
     $ROOTFS_DRIVE_ARGS \
 "
@@ -367,10 +373,12 @@ if [ "$1" = "microvm" ]; then
         -device virtio-blk-device,drive=x1,serial=vexfat \
         -device virtio-blk-device,drive=x2,serial=vltpdev \
         -device virtio-blk-device,drive=x3,serial=vext4 \
+        ${MARIPOSA_DISKS:+\
         -device virtio-blk-device,drive=r0,serial=raid0 \
         -device virtio-blk-device,drive=r1,serial=raid1 \
         -device virtio-blk-device,drive=r2,serial=raid2 \
         -device virtio-blk-device,drive=d0,serial=capture \
+        } \
         $ROOTFS_MICROVM_DEVICE_ARGS \
         -device virtio-keyboard-device \
         -device virtio-net-device,netdev=net01 \
@@ -385,10 +393,12 @@ else
         -device virtio-blk-pci,bus=pcie.0,addr=0x${Q35_EXFAT_SLOT},drive=x1,serial=vexfat,disable-legacy=on,disable-modern=off,queue-size=64,num-queues=1,request-merging=off,backend_defaults=off,discard=off,write-zeroes=off,event_idx=off,indirect_desc=off,queue_reset=off$IOMMU_DEV_EXTRA \
         -device virtio-blk-pci,bus=pcie.0,addr=0x${Q35_LTP_SLOT},drive=x2,serial=vltpdev,disable-legacy=on,disable-modern=off,queue-size=64,num-queues=1,request-merging=off,backend_defaults=off,discard=off,write-zeroes=off,event_idx=off,indirect_desc=off,queue_reset=off$IOMMU_DEV_EXTRA \
         -device virtio-blk-pci,bus=pcie.0,addr=0x${Q35_EXT4_SLOT},drive=x3,serial=vext4,disable-legacy=on,disable-modern=off,queue-size=64,num-queues=1,request-merging=off,backend_defaults=off,discard=off,write-zeroes=off,event_idx=off,indirect_desc=off,queue_reset=off$IOMMU_DEV_EXTRA \
+        ${MARIPOSA_DISKS:+\
         -device virtio-blk-pci,bus=pcie.0,addr=0xa,drive=r0,serial=raid0,disable-legacy=on,disable-modern=off,queue-size=64,num-queues=1,request-merging=off,backend_defaults=off,discard=off,write-zeroes=off,event_idx=off,indirect_desc=off,queue_reset=off$IOMMU_DEV_EXTRA \
         -device virtio-blk-pci,bus=pcie.0,addr=0xb,drive=r1,serial=raid1,disable-legacy=on,disable-modern=off,queue-size=64,num-queues=1,request-merging=off,backend_defaults=off,discard=off,write-zeroes=off,event_idx=off,indirect_desc=off,queue_reset=off$IOMMU_DEV_EXTRA \
         -device virtio-blk-pci,bus=pcie.0,addr=0xc,drive=r2,serial=raid2,disable-legacy=on,disable-modern=off,queue-size=64,num-queues=1,request-merging=off,backend_defaults=off,discard=off,write-zeroes=off,event_idx=off,indirect_desc=off,queue_reset=off$IOMMU_DEV_EXTRA \
         -device virtio-blk-pci,bus=pcie.0,addr=0xe,drive=d0,serial=capture,disable-legacy=on,disable-modern=off,queue-size=64,num-queues=1,request-merging=off,backend_defaults=off,discard=off,write-zeroes=off,event_idx=off,indirect_desc=off,queue_reset=off$IOMMU_DEV_EXTRA \
+        } \
         $ROOTFS_Q35_DEVICE_ARGS\
         -object rng-random,id=rng0,filename=/dev/urandom \
         -device virtio-rng-pci,bus=pcie.0,addr=0x${Q35_RNG_SLOT},disable-legacy=on,disable-modern=off,rng=rng0,event_idx=off,indirect_desc=off,queue_reset=off$IOMMU_DEV_EXTRA \
@@ -402,12 +412,6 @@ else
 fi
 
 # Add devices for the selected conformance suite.
-# NOTE: On the Q35 machine these two disks use PCI slots 0xa and 0xb, which are
-# the same slots the RAID members `raid0` and `raid1` use above. QEMU refuses to
-# start when both are attached ("slot already in use"), so XFSTESTS_NEEDS_BLOCK_DEVICES
-# cannot be combined with the RAID disks until one of them is moved to another slot.
-# The slots are kept as they were in the fork because the xfstests configs expect
-# these disks right after the ext4 disk (/dev/vde and /dev/vdf).
 if [ "$XFSTESTS_NEEDS_BLOCK_DEVICES" = "true" ]; then
     if [ "$1" = "microvm" ]; then
         QEMU_ARGS="$QEMU_ARGS \
