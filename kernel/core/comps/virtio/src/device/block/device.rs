@@ -30,6 +30,7 @@ use snafu::ResultExt;
 use super::{BlockFeatures, VirtioBlockConfig};
 use crate::{
     VIRTIO_BLOCK_MAJOR_ID,
+    bus::VirtioDevice,
     device::{
         ResourceAllocSnafu, UnsupportedConfigSnafu, VirtioDeviceError,
         block::{ReqType, RespStatus},
@@ -37,7 +38,7 @@ use crate::{
     dma_buf::DmaBuf,
     id_alloc::SyncIdAlloc,
     queue::VirtQueue,
-    transport::DeviceTransport,
+    transport::DeviceStatus,
 };
 
 /// The number of virtio block devices, used to assign minor device numbers.
@@ -105,8 +106,11 @@ impl BlockDevice {
         name
     }
 
-    /// Creates a new VirtIO-Block driver and registers it.
-    pub(crate) fn init(device_transport: DeviceTransport) -> Result<(), VirtioDeviceError> {
+    /// Initializes a VirtIO block device and registers it with the block subsystem.
+    pub(crate) fn init(
+        virtio_device: Arc<VirtioDevice>,
+        negotiated_features: u64,
+    ) -> Result<(), VirtioDeviceError> {
         let index = NR_BLOCK_DEVICE.fetch_add(1, Ordering::Relaxed);
         let id = DeviceId::new(
             VIRTIO_BLOCK_MAJOR_ID.get().unwrap().get(),
@@ -116,7 +120,7 @@ impl BlockDevice {
 
         // The inner device inherits this ID; it is the single source of truth
         // and is used to tag I/O completion stats.
-        let device = DeviceInner::init(device_transport, id)?;
+        let device = DeviceInner::init(virtio_device, negotiated_features, id)?;
 
         // Each bio request includes an additional 1 request and 1 response descriptor,
         // therefore this upper bound is set to (QUEUE_SIZE - 2).
@@ -235,7 +239,7 @@ impl aster_block::BlockDevice for BlockDevice {
 struct DeviceInner {
     features: BlockFeatures,
     queue: SpinLock<VirtQueue>,
-    transport: SpinLock<DeviceTransport>,
+    virtio_device: Arc<VirtioDevice>,
     block_requests: Arc<DmaStream>,
     block_responses: Arc<DmaStream>,
     id_allocator: SyncIdAlloc,
@@ -256,16 +260,16 @@ impl DeviceInner {
     /// Creates and inits the device with the given `id` (assigned by the outer
     /// [`BlockDevice`] via standard device ID allocation).
     fn init(
-        mut device_transport: DeviceTransport,
+        virtio_device: Arc<VirtioDevice>,
+        negotiated_features: u64,
         id: DeviceId,
     ) -> Result<Arc<Self>, VirtioDeviceError> {
-        let config_manager = VirtioBlockConfig::new_manager(device_transport.as_ref());
+        let config_manager = VirtioBlockConfig::new_manager(virtio_device.payload().as_ref());
 
         let config = config_manager.read_config();
         debug!("virio_blk_config = {:?}", config);
 
-        let features =
-            BlockFeatures::negotiated_with_device(device_transport.read_device_features());
+        let features = BlockFeatures::from_bits_truncate(negotiated_features);
 
         let block_size = if features.contains(BlockFeatures::BLK_SIZE) {
             config_manager.block_size()
@@ -280,7 +284,7 @@ impl DeviceInner {
             return UnsupportedConfigSnafu.fail();
         }
 
-        let num_queues = device_transport.num_queues();
+        let num_queues = virtio_device.num_queues();
         if num_queues != 1 {
             // TODO: Support Multi-Queue Block IO Queueing Mechanism
             // (`BlkFeatures::MQ`) to accelerate multi-processor requests for
@@ -292,7 +296,7 @@ impl DeviceInner {
 
         let nr_sectors = config_manager.capacity_sectors();
 
-        let queue = VirtQueue::new(0, Self::QUEUE_SIZE, device_transport.as_mut())?;
+        let queue = VirtQueue::new(0, Self::QUEUE_SIZE, virtio_device.payload().as_ref())?;
 
         let block_requests = Arc::new(DmaStream::alloc(1, false).context(ResourceAllocSnafu)?);
         let block_responses = Arc::new(DmaStream::alloc(1, false).context(ResourceAllocSnafu)?);
@@ -304,7 +308,7 @@ impl DeviceInner {
         let device = Arc::new(Self {
             features,
             queue: SpinLock::new(queue),
-            transport: SpinLock::new(device_transport),
+            virtio_device,
             block_requests,
             block_responses,
             id_allocator: SyncIdAlloc::with_capacity(Self::QUEUE_SIZE as usize),
@@ -325,12 +329,10 @@ impl DeviceInner {
             cloned_device.handle_config_change();
         };
 
-        {
-            let mut transport = device.transport.lock();
-            transport.register_cfg_callback(Box::new(handle_config_change))?;
-            transport.register_queue_callback(0, Box::new(handle_irq), false)?;
-            transport.finish_init();
-        }
+        let transport = device.virtio_device.payload().as_ref();
+        transport.register_cfg_callback(Box::new(handle_config_change))?;
+        transport.register_queue_callback(0, Box::new(handle_irq), false)?;
+        transport.add_device_status(DeviceStatus::DRIVER_OK)?;
 
         Ok(device)
     }

@@ -25,13 +25,18 @@
 #  - MEM: amount of memory, e.g. "8G";
 #  - VNC_PORT: VNC display number, default is "42" (TCP port 5942),
 #    ignored when QEMU_DISPLAY is set;
-#  - XFSTESTS_NEEDS_BLOCK_DEVICES: "true" or "false", whether to attach
-#    xfstests images (xfstests_test.img and xfstests_scratch.img) to the VM.
+#  - EXT4_IMAGE_NAME: the EXT4 disk image selected by the Makefile.
 #  - RAID_DEVICES: comma-separated list of three block devices for RAID, e.g.
 #    "/dev/sda,/dev/sdb,/dev/sdc"; if unset or invalid, image files are used.
 #    IMPORTANT: This script specifies the actual physical devices to be used.
 #    To use them as the raid members, kernel parameters specified in OSDK.toml
 #    must be set to the same devices as well.
+#  - XFSTESTS_NEEDS_BLOCK_DEVICES: "true" or "false", whether to attach
+#    the xfstests test and scratch images to the VM.
+#  - XFSTESTS_IMAGE_SUFFIX: optional filename suffix selected by the Makefile.
+#  - EROFSTEST_NEEDS_BLOCK_DEVICES: "true" or "false", whether to attach
+#    erofstest images (erofstest_materials.img, erofstest_scratch.img and
+#    erofstest_scratch2.img) to the VM.
 
 OVMF=${OVMF:-"on"}
 # Directory holding OVMF.fd, OVMF_VARS.fd and microvm/MICROVM.fd. Defaults to the
@@ -45,10 +50,23 @@ NETDEV=${NETDEV:-"user"}
 QEMU_DISPLAY=${QEMU_DISPLAY:-"vnc=0.0.0.0:${VNC_PORT:-42}"}
 CONSOLE=${CONSOLE:-"hvc0"}
 XFSTESTS_NEEDS_BLOCK_DEVICES=${XFSTESTS_NEEDS_BLOCK_DEVICES:-false}
+EROFSTEST_NEEDS_BLOCK_DEVICES=${EROFSTEST_NEEDS_BLOCK_DEVICES:-false}
 
 if [ "$XFSTESTS_NEEDS_BLOCK_DEVICES" != "true" ] && \
    [ "$XFSTESTS_NEEDS_BLOCK_DEVICES" != "false" ]; then
     echo "Invalid XFSTESTS_NEEDS_BLOCK_DEVICES=${XFSTESTS_NEEDS_BLOCK_DEVICES}" 1>&2
+    exit 1
+fi
+if [ "$EROFSTEST_NEEDS_BLOCK_DEVICES" != "true" ] && \
+   [ "$EROFSTEST_NEEDS_BLOCK_DEVICES" != "false" ]; then
+    echo "invalid EROFSTEST_NEEDS_BLOCK_DEVICES=${EROFSTEST_NEEDS_BLOCK_DEVICES}" 1>&2
+    exit 1
+fi
+# The rootfs disk uses a different position in the device order when
+# INITRAMFS=off. Refuse this configuration so it cannot be formatted as an
+# erofstest disk.
+if [ "$INITRAMFS" = "off" ] && [ "$EROFSTEST_NEEDS_BLOCK_DEVICES" = "true" ]; then
+    echo "erofstest requires INITRAMFS=on" >&2
     exit 1
 fi
 
@@ -134,6 +152,9 @@ if [ "$INITRAMFS" = "off" ]; then
     ROOTFS_DRIVE_ARGS="-drive if=none,format=raw,id=rootfs,file=./test/initramfs/build/rootfs.img"
 fi
 
+EXT4_IMAGE_NAME=${EXT4_IMAGE_NAME:-ext4-nojournal.img}
+EXT4_DRIVE_ARGS="-drive if=none,format=raw,id=x3,file=./test/initramfs/build/$EXT4_IMAGE_NAME"
+
 if [ "${XFSTESTS_FS_TYPE:-}" = "virtiofs" ]; then
     VIRTIOFS_TAG=${XFSTESTS_TEST_DEV:-aster-virtiofs}
     VIRTIOFS_SCRATCH_TAG=${XFSTESTS_SCRATCH_DEV:-aster-virtiofs-scratch}
@@ -182,7 +203,7 @@ if [ "$1" = "riscv" ]; then
         -drive if=none,format=raw,id=x0,file=./test/initramfs/build/ext2.img \
         -drive if=none,format=raw,id=x1,file=./test/initramfs/build/exfat.img \
         -drive if=none,format=raw,id=x2,file=./test/initramfs/build/ltp_dev.img \
-        -drive if=none,format=raw,id=x3,file=./test/initramfs/build/ext4.img \
+        $EXT4_DRIVE_ARGS \
         $ROOTFS_RISCV_DEVICE_ARGS \
         -device virtio-blk-device,drive=x3,serial=vext4 \
         -device virtio-blk-device,drive=x2 \
@@ -217,7 +238,7 @@ if [ "$1" = "aarch64" ]; then
         -drive if=none,format=raw,id=x0,file=./test/initramfs/build/ext2.img \
         -drive if=none,format=raw,id=x1,file=./test/initramfs/build/exfat.img \
         -drive if=none,format=raw,id=x2,file=./test/initramfs/build/ltp_dev.img \
-        -drive if=none,format=raw,id=x3,file=./test/initramfs/build/ext4.img \
+        $EXT4_DRIVE_ARGS \
         -device virtio-blk-device,drive=x3,serial=vext4 \
         -device virtio-blk-device,drive=x2 \
         -device virtio-blk-device,drive=x1 \
@@ -230,10 +251,12 @@ if [ "$1" = "aarch64" ]; then
     exit 0
 fi
 
+source "$(dirname "$0")/q35_devices.conf" || exit 1
+
 if [ "$1" = "tdx" ]; then
     TDX_OBJECT='{ "qom-type": "tdx-guest", "id": "tdx0", "sept-ve-disable": true, "quote-generation-socket": { "type": "vsock", "cid": "1", "port": "4050" } }'
     if [ "$INITRAMFS" = "off" ]; then
-        ROOTFS_TDX_DEVICE_ARGS="-device virtio-blk-pci,bus=pcie.0,addr=0xb,drive=rootfs,serial=vrootfs,disable-legacy=on,disable-modern=off,queue-size=64,num-queues=1,request-merging=off,backend_defaults=off,discard=off,write-zeroes=off,event_idx=off,indirect_desc=off,queue_reset=off"
+        ROOTFS_TDX_DEVICE_ARGS="-device virtio-blk-pci,bus=pcie.0,addr=0x${Q35_TDX_ROOTFS_SLOT},drive=rootfs,serial=vrootfs,disable-legacy=on,disable-modern=off,queue-size=64,num-queues=1,request-merging=off,backend_defaults=off,discard=off,write-zeroes=off,event_idx=off,indirect_desc=off,queue_reset=off"
     fi
 
     QEMU_ARGS="\
@@ -251,11 +274,11 @@ if [ "$1" = "tdx" ]; then
         -drive if=none,format=raw,id=x1,file=./test/initramfs/build/exfat.img \
         -drive if=none,format=raw,id=x2,file=./test/initramfs/build/ltp_dev.img \
         $ROOTFS_DRIVE_ARGS \
-        -drive if=none,format=raw,id=x3,file=./test/initramfs/build/ext4.img \
-        -device virtio-blk-pci,bus=pcie.0,addr=0x6,drive=x0,serial=vext2,disable-legacy=on,disable-modern=off,queue-size=64,num-queues=1,request-merging=off,backend_defaults=off,discard=off,write-zeroes=off,event_idx=off,indirect_desc=off,queue_reset=off \
-        -device virtio-blk-pci,bus=pcie.0,addr=0x7,drive=x1,serial=vexfat,disable-legacy=on,disable-modern=off,queue-size=64,num-queues=1,request-merging=off,backend_defaults=off,discard=off,write-zeroes=off,event_idx=off,indirect_desc=off,queue_reset=off \
-        -device virtio-blk-pci,bus=pcie.0,addr=0x8,drive=x2,serial=vltpdev,disable-legacy=on,disable-modern=off,queue-size=64,num-queues=1,request-merging=off,backend_defaults=off,discard=off,write-zeroes=off,event_idx=off,indirect_desc=off,queue_reset=off \
-        -device virtio-blk-pci,bus=pcie.0,addr=0x9,drive=x3,serial=vext4,disable-legacy=on,disable-modern=off,queue-size=64,num-queues=1,request-merging=off,backend_defaults=off,discard=off,write-zeroes=off,event_idx=off,indirect_desc=off,queue_reset=off \
+        $EXT4_DRIVE_ARGS \
+        -device virtio-blk-pci,bus=pcie.0,addr=0x${Q35_EXT2_SLOT},drive=x0,serial=vext2,disable-legacy=on,disable-modern=off,queue-size=64,num-queues=1,request-merging=off,backend_defaults=off,discard=off,write-zeroes=off,event_idx=off,indirect_desc=off,queue_reset=off \
+        -device virtio-blk-pci,bus=pcie.0,addr=0x${Q35_EXFAT_SLOT},drive=x1,serial=vexfat,disable-legacy=on,disable-modern=off,queue-size=64,num-queues=1,request-merging=off,backend_defaults=off,discard=off,write-zeroes=off,event_idx=off,indirect_desc=off,queue_reset=off \
+        -device virtio-blk-pci,bus=pcie.0,addr=0x${Q35_LTP_SLOT},drive=x2,serial=vltpdev,disable-legacy=on,disable-modern=off,queue-size=64,num-queues=1,request-merging=off,backend_defaults=off,discard=off,write-zeroes=off,event_idx=off,indirect_desc=off,queue_reset=off \
+        -device virtio-blk-pci,bus=pcie.0,addr=0x${Q35_EXT4_SLOT},drive=x3,serial=vext4,disable-legacy=on,disable-modern=off,queue-size=64,num-queues=1,request-merging=off,backend_defaults=off,discard=off,write-zeroes=off,event_idx=off,indirect_desc=off,queue_reset=off \
         $ROOTFS_TDX_DEVICE_ARGS \
         -device virtio-net-pci,netdev=net01,disable-legacy=on,disable-modern=off$VIRTIO_NET_FEATURES \
         -device virtio-keyboard-pci,disable-legacy=on,disable-modern=off \
@@ -291,15 +314,22 @@ COMMON_QEMU_ARGS="\
     -drive if=none,format=raw,id=r0,file=$RAID_DEV_0,cache=$RAID_CACHE \
     -drive if=none,format=raw,id=r1,file=$RAID_DEV_1,cache=$RAID_CACHE \
     -drive if=none,format=raw,id=r2,file=$RAID_DEV_2,cache=$RAID_CACHE \
-    -drive if=none,format=raw,id=x3,file=./test/initramfs/build/ext4.img \
+    $EXT4_DRIVE_ARGS \
     $ROOTFS_DRIVE_ARGS \
 "
 
-# Add xfstests drives when the selected file system needs block devices.
+# Add drives for the selected conformance suite.
 if [ "$XFSTESTS_NEEDS_BLOCK_DEVICES" = "true" ]; then
     COMMON_QEMU_ARGS="$COMMON_QEMU_ARGS \
-    -drive if=none,format=raw,id=x4,file=./test/initramfs/build/xfstests_test.img \
-    -drive if=none,format=raw,id=x5,file=./test/initramfs/build/xfstests_scratch.img \
+    -drive if=none,format=raw,id=x4,file=./test/initramfs/build/xfstests_test${XFSTESTS_IMAGE_SUFFIX}.img \
+    -drive if=none,format=raw,id=x5,file=./test/initramfs/build/xfstests_scratch${XFSTESTS_IMAGE_SUFFIX}.img \
+"
+elif [ "$EROFSTEST_NEEDS_BLOCK_DEVICES" = "true" ]; then
+    # erofstest inputs are prepared on the host; the guest copies images to scratch disks.
+    COMMON_QEMU_ARGS="$COMMON_QEMU_ARGS \
+    -drive if=none,format=raw,id=x4,file=./test/initramfs/build/erofstest_materials.img,readonly=on \
+    -drive if=none,format=raw,id=x5,file=./test/initramfs/build/erofstest_scratch.img \
+    -drive if=none,format=raw,id=x6,file=./test/initramfs/build/erofstest_scratch2.img \
 "
 fi
 
@@ -318,13 +348,13 @@ fi
 
 if [ "$INITRAMFS" = "off" ]; then
     ROOTFS_MICROVM_DEVICE_ARGS="-device virtio-blk-device,drive=rootfs,serial=vrootfs"
-    ROOTFS_Q35_DEVICE_ARGS="-device virtio-blk-pci,bus=pcie.0,addr=0x10,drive=rootfs,serial=vrootfs,disable-legacy=on,disable-modern=off,queue-size=64,num-queues=1,request-merging=off,backend_defaults=off,discard=off,write-zeroes=off,event_idx=off,indirect_desc=off,queue_reset=off$IOMMU_DEV_EXTRA"
+    ROOTFS_Q35_DEVICE_ARGS="-device virtio-blk-pci,bus=pcie.0,addr=0x${Q35_ROOTFS_SLOT},drive=rootfs,serial=vrootfs,disable-legacy=on,disable-modern=off,queue-size=64,num-queues=1,request-merging=off,backend_defaults=off,discard=off,write-zeroes=off,event_idx=off,indirect_desc=off,queue_reset=off$IOMMU_DEV_EXTRA"
 fi
 
 # The virtio-net device needs the net01 backend, which NETDEV=none does not create.
 Q35_NETWORK_DEVICE_ARGS=""
 if [ "$NETDEV" = "user" ] || [ "$NETDEV" = "tap" ]; then
-    Q35_NETWORK_DEVICE_ARGS="-device virtio-net-pci,netdev=net01,disable-legacy=on,disable-modern=off$VIRTIO_NET_FEATURES$IOMMU_DEV_EXTRA"
+    Q35_NETWORK_DEVICE_ARGS="-device virtio-net-pci,bus=pcie.0,addr=0x${Q35_NET_SLOT},netdev=net01,disable-legacy=on,disable-modern=off$VIRTIO_NET_FEATURES$IOMMU_DEV_EXTRA"
 fi
 
 if [ "$1" = "microvm" ]; then
@@ -351,27 +381,27 @@ else
     QEMU_ARGS="\
         $COMMON_QEMU_ARGS \
         -machine q35,kernel-irqchip=split \
-        -device virtio-blk-pci,bus=pcie.0,addr=0x6,drive=x0,serial=vext2,disable-legacy=on,disable-modern=off,queue-size=64,num-queues=1,request-merging=off,backend_defaults=off,discard=off,write-zeroes=off,event_idx=off,indirect_desc=off,queue_reset=off$IOMMU_DEV_EXTRA \
-        -device virtio-blk-pci,bus=pcie.0,addr=0x7,drive=x1,serial=vexfat,disable-legacy=on,disable-modern=off,queue-size=64,num-queues=1,request-merging=off,backend_defaults=off,discard=off,write-zeroes=off,event_idx=off,indirect_desc=off,queue_reset=off$IOMMU_DEV_EXTRA \
-        -device virtio-blk-pci,bus=pcie.0,addr=0x8,drive=x2,serial=vltpdev,disable-legacy=on,disable-modern=off,queue-size=64,num-queues=1,request-merging=off,backend_defaults=off,discard=off,write-zeroes=off,event_idx=off,indirect_desc=off,queue_reset=off$IOMMU_DEV_EXTRA \
-        -device virtio-blk-pci,bus=pcie.0,addr=0x9,drive=x3,serial=vext4,disable-legacy=on,disable-modern=off,queue-size=64,num-queues=1,request-merging=off,backend_defaults=off,discard=off,write-zeroes=off,event_idx=off,indirect_desc=off,queue_reset=off$IOMMU_DEV_EXTRA \
+        -device virtio-blk-pci,bus=pcie.0,addr=0x${Q35_EXT2_SLOT},drive=x0,serial=vext2,disable-legacy=on,disable-modern=off,queue-size=64,num-queues=1,request-merging=off,backend_defaults=off,discard=off,write-zeroes=off,event_idx=off,indirect_desc=off,queue_reset=off$IOMMU_DEV_EXTRA \
+        -device virtio-blk-pci,bus=pcie.0,addr=0x${Q35_EXFAT_SLOT},drive=x1,serial=vexfat,disable-legacy=on,disable-modern=off,queue-size=64,num-queues=1,request-merging=off,backend_defaults=off,discard=off,write-zeroes=off,event_idx=off,indirect_desc=off,queue_reset=off$IOMMU_DEV_EXTRA \
+        -device virtio-blk-pci,bus=pcie.0,addr=0x${Q35_LTP_SLOT},drive=x2,serial=vltpdev,disable-legacy=on,disable-modern=off,queue-size=64,num-queues=1,request-merging=off,backend_defaults=off,discard=off,write-zeroes=off,event_idx=off,indirect_desc=off,queue_reset=off$IOMMU_DEV_EXTRA \
+        -device virtio-blk-pci,bus=pcie.0,addr=0x${Q35_EXT4_SLOT},drive=x3,serial=vext4,disable-legacy=on,disable-modern=off,queue-size=64,num-queues=1,request-merging=off,backend_defaults=off,discard=off,write-zeroes=off,event_idx=off,indirect_desc=off,queue_reset=off$IOMMU_DEV_EXTRA \
         -device virtio-blk-pci,bus=pcie.0,addr=0xa,drive=r0,serial=raid0,disable-legacy=on,disable-modern=off,queue-size=64,num-queues=1,request-merging=off,backend_defaults=off,discard=off,write-zeroes=off,event_idx=off,indirect_desc=off,queue_reset=off$IOMMU_DEV_EXTRA \
         -device virtio-blk-pci,bus=pcie.0,addr=0xb,drive=r1,serial=raid1,disable-legacy=on,disable-modern=off,queue-size=64,num-queues=1,request-merging=off,backend_defaults=off,discard=off,write-zeroes=off,event_idx=off,indirect_desc=off,queue_reset=off$IOMMU_DEV_EXTRA \
         -device virtio-blk-pci,bus=pcie.0,addr=0xc,drive=r2,serial=raid2,disable-legacy=on,disable-modern=off,queue-size=64,num-queues=1,request-merging=off,backend_defaults=off,discard=off,write-zeroes=off,event_idx=off,indirect_desc=off,queue_reset=off$IOMMU_DEV_EXTRA \
         -device virtio-blk-pci,bus=pcie.0,addr=0xe,drive=d0,serial=capture,disable-legacy=on,disable-modern=off,queue-size=64,num-queues=1,request-merging=off,backend_defaults=off,discard=off,write-zeroes=off,event_idx=off,indirect_desc=off,queue_reset=off$IOMMU_DEV_EXTRA \
-        $ROOTFS_Q35_DEVICE_ARGS \
+        $ROOTFS_Q35_DEVICE_ARGS\
         -object rng-random,id=rng0,filename=/dev/urandom \
-        -device virtio-rng-pci,bus=pcie.0,addr=0xd,disable-legacy=on,disable-modern=off,rng=rng0,event_idx=off,indirect_desc=off,queue_reset=off$IOMMU_DEV_EXTRA \
+        -device virtio-rng-pci,bus=pcie.0,addr=0x${Q35_RNG_SLOT},disable-legacy=on,disable-modern=off,rng=rng0,event_idx=off,indirect_desc=off,queue_reset=off$IOMMU_DEV_EXTRA \
         $Q35_NETWORK_DEVICE_ARGS \
-        -device virtio-serial-pci,disable-legacy=on,disable-modern=off$IOMMU_DEV_EXTRA \
+        -device virtio-serial-pci,bus=pcie.0,addr=0x${Q35_CONSOLE_SLOT},disable-legacy=on,disable-modern=off$IOMMU_DEV_EXTRA \
         -drive if=none,format=raw,id=nvme0n1,file=./test/initramfs/build/nvme0n1.img \
-        -device nvme,bus=pcie.0,addr=0x4,drive=nvme0n1,serial=nvme0n1 \
+        -device nvme,bus=pcie.0,addr=0x${Q35_NVME_SLOT},drive=nvme0n1,serial=nvme0n1 \
         $CONSOLE_ARGS \
         $IOMMU_EXTRA_ARGS \
     "
 fi
 
-# Add xfstests devices when the selected file system needs block devices.
+# Add devices for the selected conformance suite.
 # NOTE: On the Q35 machine these two disks use PCI slots 0xa and 0xb, which are
 # the same slots the RAID members `raid0` and `raid1` use above. QEMU refuses to
 # start when both are attached ("slot already in use"), so XFSTESTS_NEEDS_BLOCK_DEVICES
@@ -386,8 +416,22 @@ if [ "$XFSTESTS_NEEDS_BLOCK_DEVICES" = "true" ]; then
     "
     else
         QEMU_ARGS="$QEMU_ARGS \
-        -device virtio-blk-pci,bus=pcie.0,addr=0xa,drive=x4,serial=vxfstest,disable-legacy=on,disable-modern=off,queue-size=64,num-queues=1,request-merging=off,backend_defaults=off,discard=off,write-zeroes=off,event_idx=off,indirect_desc=off,queue_reset=off$IOMMU_DEV_EXTRA \
-        -device virtio-blk-pci,bus=pcie.0,addr=0xb,drive=x5,serial=vxfsscratch,disable-legacy=on,disable-modern=off,queue-size=64,num-queues=1,request-merging=off,backend_defaults=off,discard=off,write-zeroes=off,event_idx=off,indirect_desc=off,queue_reset=off$IOMMU_DEV_EXTRA \
+        -device virtio-blk-pci,bus=pcie.0,addr=0x${Q35_XFSTESTS_TEST_SLOT},drive=x4,serial=vxfstest,disable-legacy=on,disable-modern=off,queue-size=64,num-queues=1,request-merging=off,backend_defaults=off,discard=off,write-zeroes=off,event_idx=off,indirect_desc=off,queue_reset=off$IOMMU_DEV_EXTRA \
+        -device virtio-blk-pci,bus=pcie.0,addr=0x${Q35_XFSTESTS_SCRATCH_SLOT},drive=x5,serial=vxfsscratch,disable-legacy=on,disable-modern=off,queue-size=64,num-queues=1,request-merging=off,backend_defaults=off,discard=off,write-zeroes=off,event_idx=off,indirect_desc=off,queue_reset=off$IOMMU_DEV_EXTRA \
+    "
+    fi
+elif [ "$EROFSTEST_NEEDS_BLOCK_DEVICES" = "true" ]; then
+    if [ "$1" = "microvm" ]; then
+        QEMU_ARGS="$QEMU_ARGS \
+        -device virtio-blk-device,drive=x4,serial=verofstestmaterials \
+        -device virtio-blk-device,drive=x5,serial=verofstestscratch \
+        -device virtio-blk-device,drive=x6,serial=verofstestscratch2 \
+    "
+    else
+        QEMU_ARGS="$QEMU_ARGS \
+        -device virtio-blk-pci,bus=pcie.0,addr=0xa,drive=x4,serial=verofstestmaterials,disable-legacy=on,disable-modern=off,queue-size=64,num-queues=1,request-merging=off,backend_defaults=off,discard=off,write-zeroes=off,event_idx=off,indirect_desc=off,queue_reset=off$IOMMU_DEV_EXTRA \
+        -device virtio-blk-pci,bus=pcie.0,addr=0xb,drive=x5,serial=verofstestscratch,disable-legacy=on,disable-modern=off,queue-size=64,num-queues=1,request-merging=off,backend_defaults=off,discard=off,write-zeroes=off,event_idx=off,indirect_desc=off,queue_reset=off$IOMMU_DEV_EXTRA \
+        -device virtio-blk-pci,bus=pcie.0,addr=0xd,drive=x6,serial=verofstestscratch2,disable-legacy=on,disable-modern=off,queue-size=64,num-queues=1,request-merging=off,backend_defaults=off,discard=off,write-zeroes=off,event_idx=off,indirect_desc=off,queue_reset=off$IOMMU_DEV_EXTRA \
     "
     fi
 fi

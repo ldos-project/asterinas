@@ -56,7 +56,11 @@ GDB_PROFILE_INTERVAL ?= 0.1
 # Here are the options for the auto test feature.
 AUTO_TEST ?= none
 # Specify whether to build conformance tests under `test/initramfs/src/conformance`.
+ifeq ($(AUTO_TEST), conformance)
+ENABLE_CONFORMANCE_TEST := true
+else
 ENABLE_CONFORMANCE_TEST ?= false
+endif
 CONFORMANCE_TEST_SUITE ?= ltp
 CONFORMANCE_TEST_WORKDIR ?= /tmp
 # Comma-separated extra blocklists for conformance runners.
@@ -77,6 +81,7 @@ CONFORMANCE_TEST_EXTRA_BLOCKLISTS ?= ""
 # - ltp:       a syscall testcase id, e.g. `rename01`.
 # - pjdfstest: a test case path, e.g. `rename/24.t`.
 # - xfstests:  a test id, e.g. `generic/001`.
+# - erofstest: a test id, e.g. `erofs/002`.
 CONFORMANCE_TEST_SELECTOR ?= ""
 # gVisor-only positive gtest filter, applied inside one selected gVisor test
 # binary, e.g. `EpollTest.CloseFile:EpollTest.Oneshot`.
@@ -156,6 +161,8 @@ EXTRA_PYTHON_FILES= \
 
 # ========================= End of Makefile options. ==========================
 
+include test/initramfs/ext4.mk
+
 export OSDK_TARGET_ARCH=$(TARGET_ARCH)
 
 SHELL := /bin/bash
@@ -193,7 +200,6 @@ DOCKER_MOUNTS += -v /dev:/dev
 DOCKER_MOUNTS += -v $(BASH_HISTORY):/root/.bash_history
 
 ifeq ($(AUTO_TEST), conformance)
-ENABLE_CONFORMANCE_TEST := true
 CARGO_OSDK_BUILD_ARGS += --kcmd-args="CONFORMANCE_TEST_SUITE=$(CONFORMANCE_TEST_SUITE)"
 CARGO_OSDK_BUILD_ARGS += --kcmd-args="CONFORMANCE_TEST_WORKDIR=$(CONFORMANCE_TEST_WORKDIR)"
 CARGO_OSDK_BUILD_ARGS += --kcmd-args="CONFORMANCE_TEST_EXTRA_BLOCKLISTS=$(CONFORMANCE_TEST_EXTRA_BLOCKLISTS)"
@@ -205,6 +211,8 @@ CARGO_OSDK_BUILD_ARGS += --kcmd-args="XFSTESTS_FS_TYPE=$(XFSTESTS_FS_TYPE)"
 CARGO_OSDK_BUILD_ARGS += --kcmd-args="XFSTESTS_RUNLIST=$(XFSTESTS_RUNLIST)"
 CARGO_OSDK_BUILD_ARGS += --kcmd-args="XFSTESTS_TEST_DEV=$(XFSTESTS_TEST_DEV)"
 CARGO_OSDK_BUILD_ARGS += --kcmd-args="XFSTESTS_SCRATCH_DEV=$(XFSTESTS_SCRATCH_DEV)"
+else ifeq ($(CONFORMANCE_TEST_SUITE), erofstest)
+include test/initramfs/src/conformance/erofstest/build_config.mk
 endif
 ifeq ($(CONFORMANCE_TEST_SUITE), pjdfstest)
 CARGO_OSDK_BUILD_ARGS += --kcmd-args="PJDFSTEST_FS_TYPE=$(PJDFSTEST_FS_TYPE)"
