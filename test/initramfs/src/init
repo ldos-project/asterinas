@@ -71,7 +71,9 @@ if grep -q 'oqbench.enable' /proc/cmdline; then
     poweroff -f
 fi
 
-mount -t ext2 /dev/raid /raid1
+if [ -b /dev/raid ]; then
+    mount -t ext2 /dev/raid /raid1
+fi
 
 mkdir /ramfs
 
